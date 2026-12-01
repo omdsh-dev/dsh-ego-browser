@@ -348,6 +348,56 @@ describe("resolveEgoEnv (useMockKeychain bridge)", () => {
   });
 });
 
+// ─── resolveEgoEnv: headless setting → EGO_LINUX_HEADLESS ───────────────────
+
+describe("resolveEgoEnv (headless setting bridge)", () => {
+  it("sets EGO_LINUX_HEADLESS=1 on macOS when the setting is on (the Dock-icon fix)", () => {
+    const env = resolveEgoEnv(
+      { headless: true },
+      { platform: "darwin", baseEnv: { HOME: "/Users/test" } },
+    );
+    expect(env.EGO_LINUX_HEADLESS).toBe("1");
+  });
+
+  it("also applies on Windows and on a Linux desktop, not only macOS", () => {
+    const win = resolveEgoEnv(
+      { headless: true },
+      { platform: "win32", baseEnv: { LOCALAPPDATA: "C:/Users/test/AppData/Local" } },
+    );
+    expect(win.EGO_LINUX_HEADLESS).toBe("1");
+    const linux = resolveEgoEnv(
+      { headless: true },
+      { platform: "linux", baseEnv: { DISPLAY: ":0", HOME: "/home/test" } },
+    );
+    expect(linux.EGO_LINUX_HEADLESS).toBe("1");
+  });
+
+  it("leaves the env untouched when the setting is off or absent", () => {
+    for (const cfg of [{ headless: false }, {}] as const) {
+      const env = resolveEgoEnv(cfg, { platform: "darwin", baseEnv: { HOME: "/Users/test" } });
+      expect(env.EGO_LINUX_HEADLESS).toBe(undefined);
+    }
+  });
+
+  it("never overrides an explicit EGO_LINUX_HEADLESS, including 0", () => {
+    for (const explicit of ["0", "1", "false"]) {
+      const env = resolveEgoEnv(
+        { headless: true },
+        { platform: "darwin", baseEnv: { EGO_LINUX_HEADLESS: explicit, HOME: "/Users/test" } },
+      );
+      expect(env.EGO_LINUX_HEADLESS).toBe(explicit);
+    }
+  });
+
+  it("does not turn an explicit headless env off when the setting is false", () => {
+    const env = resolveEgoEnv(
+      { headless: false },
+      { platform: "darwin", baseEnv: { EGO_LINUX_HEADLESS: "1", HOME: "/Users/test" } },
+    );
+    expect(env.EGO_LINUX_HEADLESS).toBe("1");
+  });
+});
+
 // ─── resolveEgoEnv: chromeArgs → EGO_LINUX_EXTRA_ARGS bridge ────────────────
 
 describe("resolveEgoEnv (chromeArgs bridge)", () => {

@@ -1,5 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { createActiveSpaceTracker, runWithStaleSpaceRetry } from "../src/index.ts";
+import { repairViewportFit } from "../src/worker-client.ts";
+
+// Finishing an agent script asks the worker to check its "fit to sidebar" pages (the script's own CDP
+// session can knock one off). The real hook is exercised in worker-client.test.ts; here only its placement.
+vi.mock("../src/worker-client.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/worker-client.ts")>()),
+  repairViewportFit: vi.fn(async () => {}),
+}));
 
 describe("active ego task space", () => {
   it("routes omitted-space calls to the most recently opened space", () => {
@@ -100,5 +108,45 @@ describe("runWithStaleSpaceRetry", () => {
     const result = await runWithStaleSpaceRetry(fakeCtx(subprocess), fakeCfg(tracker), fakeExec, () => "script");
     expect(result.ok).toBe(false);
     expect(subprocess.calls).toBe(1);
+  });
+});
+
+describe("runWithStaleSpaceRetry and the viewport-fit repair", () => {
+  beforeEach(() => { vi.mocked(repairViewportFit).mockClear(); });
+
+  it("asks for one repair after the script finished, not before", async () => {
+    const events: string[] = [];
+    vi.mocked(repairViewportFit).mockImplementationOnce(async () => { events.push("repair"); });
+    const subprocess = fakeSubprocess([{ exitCode: 0, stdout: "@@DSH_RESULT@@{\"ok\":true}" }]);
+    const spawn = subprocess.spawn.bind(subprocess);
+    subprocess.spawn = () => { events.push("script"); return spawn(); };
+    const result = await runWithStaleSpaceRetry(fakeCtx(subprocess), fakeCfg(createActiveSpaceTracker("dsh-agent")), fakeExec, () => "script");
+    expect(result.ok).toBe(true);
+    expect(events).toEqual(["script", "repair"]);
+  });
+
+  it("also asks after a script that failed", async () => {
+    const subprocess = fakeSubprocess([{ exitCode: 1, stderr: "boom" }]);
+    const result = await runWithStaleSpaceRetry(fakeCtx(subprocess), fakeCfg(createActiveSpaceTracker("dsh-agent")), fakeExec, () => "script");
+    expect(result.ok).toBe(false);
+    expect(repairViewportFit).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once per call even when the stale-space retry ran the script twice", async () => {
+    const tracker = createActiveSpaceTracker("dsh-agent");
+    tracker.opened({ name: "task" }, { ok: true, id: 3, name: "task" });
+    const subprocess = fakeSubprocess([
+      { exitCode: 1, stderr: "Error: task space not found: 3" },
+      { exitCode: 0, stdout: "@@DSH_RESULT@@{\"ok\":true}" },
+    ]);
+    await runWithStaleSpaceRetry(fakeCtx(subprocess), fakeCfg(tracker), fakeExec, () => "script");
+    expect(subprocess.calls).toBe(2);
+    expect(repairViewportFit).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks even when building or running the script threw", async () => {
+    const subprocess = fakeSubprocess([{ exitCode: 0, stdout: "@@DSH_RESULT@@{\"ok\":true}" }]);
+    await expect(runWithStaleSpaceRetry(fakeCtx(subprocess), fakeCfg(createActiveSpaceTracker("dsh-agent")), fakeExec, () => { throw new Error("build failed"); })).rejects.toThrow("build failed");
+    expect(repairViewportFit).toHaveBeenCalledTimes(1);
   });
 });

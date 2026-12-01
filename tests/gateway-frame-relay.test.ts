@@ -159,3 +159,21 @@ describe("ego-browser settings gateway — useMockKeychain (#93)", () => {
   });
 });
 
+describe("ego-browser settings gateway — headless", () => {
+  // The Dock-icon fix is only useful if the card can actually save it.
+  it("persists the headless switch through /ego/api/set", async () => {
+    const g = mountGateway({ headless: false });
+    const res = await g.set({ headless: true });
+    expect(g.captured).toEqual([{ headless: true }]);
+    const body = res.body() as { ok: boolean; value: { config: { headless: boolean } } };
+    expect(body.ok).toBe(true);
+    expect(body.value.config.headless).toBe(true);
+  });
+
+  it("drops a non-scalar value instead of persisting junk", async () => {
+    const g = mountGateway({});
+    await g.set({ headless: ["nope"] });
+    expect(g.captured).toEqual([]);
+    expect(g.cfg.headless).toBeUndefined();
+  });
+});

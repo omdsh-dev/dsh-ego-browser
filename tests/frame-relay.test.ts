@@ -1,10 +1,11 @@
-import { afterAll, beforeAll, describe, it, expect } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, it, expect, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initCastServer, stopCastWorker, FRAME_RELAY_DISABLED } from "../src/cast-server.ts";
+import { repairViewportFit, viewportFitHinted } from "../src/worker-client.ts";
 import { stopLoginExtensionBridge } from "../src/login-extension.ts";
 import type { EgoRemoteSurface } from "../src/remote.ts";
 import { resolveConfig } from "../src/config.ts";
@@ -138,6 +139,17 @@ function makeReq(path: string, method = "GET") {
   };
 }
 
+/** Same trust-fence-satisfying request, carrying a JSON body. */
+function makeJsonReq(path: string, body: unknown, method = "POST") {
+  const payload = Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
+  return {
+    method,
+    url: path,
+    headers: { cookie: "dsh-auth-test=1", host: "127.0.0.1:3080", "content-type": "application/json" },
+    async *[Symbol.asyncIterator]() { yield payload; },
+  };
+}
+
 type RouteHandler = (req: unknown, res: unknown) => unknown;
 
 /** A live config bag: the tests mutate the switch the way the bridge does. */
@@ -164,6 +176,8 @@ function mount(
     openAgentWindow?: () => Promise<unknown>;
     loginImport?: (o: unknown) => Promise<unknown>;
     getExecutorStatus?: () => Record<string, unknown>;
+    openPanelWindow?: (url: string, sessionId?: string) => Promise<unknown>;
+    releaseBrowser?: () => Promise<unknown>;
   } = {},
 ): Harness {
   const routes = new Map<string, RouteHandler>();
@@ -176,7 +190,9 @@ function mount(
     },
   };
   const ctx = {
-    get: (name: string) => (name === "webServer" ? server : undefined),
+    get(name: string) {
+      if (name === "webServer") return server;
+    },
     effect: (fn: () => unknown) => fn(),
     subprocess: {
       // A spawn while the relay is OFF is a contract violation — fail loudly.
@@ -200,6 +216,8 @@ function mount(
     opts.openAgentWindow as never,
     opts.loginImport as never,
     opts.getExecutorStatus as never,
+    opts.openPanelWindow as never,
+    opts.releaseBrowser as never,
   );
   if (!surface) throw new Error("initCastServer did not return the Remote surface");
   return {
@@ -223,6 +241,7 @@ function parseBody(res: ReturnType<typeof makeRes>): Record<string, unknown> {
 /** Worker-backed routes the watch panel uses (GET/status lanes). */
 const GATED_ROUTES = [
   "/api/ego/spaces",
+  "/api/ego/thumb",
   "/api/ego/stream",
   "/api/ego/health",
   "/api/ego/video/status",
@@ -233,6 +252,8 @@ const GATED_POST_ROUTES = [
   "/api/ego/input",
   "/api/ego/close",
   "/api/ego/flush",
+  "/api/ego/viewport",
+  "/api/ego/release",
 ];
 
 describe("frame relay disabled", () => {
@@ -335,6 +356,46 @@ describe("frame relay enabled", () => {
     expect(h.spawns).toEqual([]);
   });
 
+  it("serves one page still for the Spaces grid through the worker snapshot, with a clamped width", async () => {
+    const h = mount(resolveConfig({}));
+    const lastSnapshot = async () => (await (await fetch("http://127.0.0.1:" + worker.port + "/api/__last-snapshot")).json() as { lastSnapshot: unknown }).lastSnapshot;
+    const direct = Number((await fetch("http://127.0.0.1:" + worker.port + "/api/snapshot?targetId=tab-1&maxWidth=300")).headers.get("content-length"));
+
+    const ok = await h.invoke("/api/ego/thumb", makeReq("/api/ego/thumb?targetId=tab-1&w=300"));
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers["content-type"]).toBe("image/png");
+    expect(ok.headers["cache-control"]).toBe("no-store");
+    expect(Number(ok.headers["content-length"])).toBe(direct);
+    expect(ok.ended).toBe(true);
+    expect(await lastSnapshot()).toEqual({ targetId: "tab-1", maxWidth: "300" });
+
+    // Out-of-range and missing widths are clamped before they reach the worker.
+    await h.invoke("/api/ego/thumb", makeReq("/api/ego/thumb?targetId=tab-1&w=99999"));
+    expect(await lastSnapshot()).toEqual({ targetId: "tab-1", maxWidth: "640" });
+    await h.invoke("/api/ego/thumb", makeReq("/api/ego/thumb?targetId=tab-1&w=5"));
+    expect(await lastSnapshot()).toEqual({ targetId: "tab-1", maxWidth: "120" });
+    await h.invoke("/api/ego/thumb", makeReq("/api/ego/thumb?targetId=tab-1"));
+    expect(await lastSnapshot()).toEqual({ targetId: "tab-1", maxWidth: "360" });
+    expect(h.spawns).toEqual([]);
+  });
+
+  it("refuses a malformed target id before it reaches the worker, and reports a vanished page as 404", async () => {
+    const h = mount(resolveConfig({}));
+    const lastSnapshot = async () => (await (await fetch("http://127.0.0.1:" + worker.port + "/api/__last-snapshot")).json() as { lastSnapshot: unknown }).lastSnapshot;
+    await h.invoke("/api/ego/thumb", makeReq("/api/ego/thumb?targetId=tab-1&w=200"));
+    const before = await lastSnapshot();
+    for (const query of ["", "?targetId=", "?targetId=..%2Fetc", "?targetId=a%26b", "?targetId=" + "x".repeat(129)]) {
+      const res = await h.invoke("/api/ego/thumb", makeReq("/api/ego/thumb" + query));
+      expect(res.statusCode, query).toBe(400);
+      expect(parseBody(res).ok, query).toBe(false);
+    }
+    expect(await lastSnapshot()).toEqual(before);
+
+    const gone = await h.invoke("/api/ego/thumb", makeReq("/api/ego/thumb?targetId=gone-tab"));
+    expect(gone.statusCode).toBe(404);
+    expect(parseBody(gone).ok).toBe(false);
+  });
+
   it("stops the running worker the moment the switch is flipped off, and serves again when flipped back", async () => {
     const cfg = resolveConfig({}) as unknown as LiveConfig;
     const h = mount(cfg);
@@ -429,6 +490,357 @@ describe("remote control plane", () => {
     expect(stopped.state).toBe("idle");
     // A live worker is reused, never respawned.
     expect(h.spawns).toEqual([]);
+  });
+});
+
+// ── panel "fit to sidebar": POST /api/ego/viewport ──────────────────────────
+//
+// The host validates and clamps, then proxies to the worker, which owns the CDP
+// emulation. The stand-in worker records the last body it received, so these
+// cases assert exactly what the host forwards and what it hands back.
+
+describe("viewport route (/api/ego/viewport)", () => {
+  const ROUTE = "/api/ego/viewport";
+  let worker: FakeWorker;
+
+  beforeAll(async () => {
+    worker = await startFakeWorker();
+    writeWorkerState(worker.port, worker.pid);
+  });
+
+  afterAll(() => {
+    rmSync(stateFilePath(), { force: true });
+    killQuietly(worker);
+  });
+
+  const lastViewport = async () =>
+    (await (await fetch("http://127.0.0.1:" + worker.port + "/api/__last-viewport")).json() as { lastViewport: unknown }).lastViewport;
+  const post = (h: Harness, body: unknown) => h.invoke(ROUTE, makeJsonReq(ROUTE, body));
+
+  it("proxies an apply with the clamped body and returns the worker answer verbatim", async () => {
+    const h = mount(resolveConfig({}));
+    const res = await post(h, { targetId: "tab-1", width: 400, height: 700, deviceScaleFactor: 2 });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toContain("application/json");
+    expect(parseBody(res)).toEqual({ ok: true, fit: true, viewport: { width: 400, height: 700 }, deviceScaleFactor: 2 });
+    expect(await lastViewport()).toEqual({ targetId: "tab-1", width: 400, height: 700, deviceScaleFactor: 2 });
+    expect(h.spawns).toEqual([]);
+  });
+
+  it("rounds and clamps size and pixel ratio before forwarding, and leaves an absent ratio absent", async () => {
+    const h = mount(resolveConfig({}));
+    await post(h, { width: 399.6, height: 700.4 });
+    // No targetId, no deviceScaleFactor: the worker applies its own defaults (active page, ratio 1).
+    expect(await lastViewport()).toEqual({ width: 400, height: 700 });
+
+    expect(parseBody(await post(h, { width: 10, height: 99999, deviceScaleFactor: 9 }))).toEqual({
+      ok: true, fit: true, viewport: { width: 240, height: 2160 }, deviceScaleFactor: 3,
+    });
+    expect(await lastViewport()).toEqual({ width: 240, height: 2160, deviceScaleFactor: 3 });
+
+    await post(h, { width: 400, height: 700, deviceScaleFactor: 0.2 });
+    expect(await lastViewport()).toEqual({ width: 400, height: 700, deviceScaleFactor: 1 });
+    await post(h, { width: 400, height: 700, deviceScaleFactor: 2.456 });
+    expect(await lastViewport()).toEqual({ width: 400, height: 700, deviceScaleFactor: 2.46 });
+  });
+
+  it("forwards only the known fields (no passthrough of arbitrary body keys)", async () => {
+    const h = mount(resolveConfig({}));
+    await post(h, { targetId: "tab-1", width: 400, height: 700, mobile: true, evil: "x", clear: false });
+    expect(await lastViewport()).toEqual({ targetId: "tab-1", width: 400, height: 700 });
+  });
+
+  it("clears with { clear: true } and ignores any size sent along", async () => {
+    const h = mount(resolveConfig({}));
+    const res = await post(h, { targetId: "tab-1", clear: true, width: 400, height: 700 });
+    expect(res.statusCode).toBe(200);
+    expect(parseBody(res)).toEqual({ ok: true, fit: false });
+    expect(await lastViewport()).toEqual({ targetId: "tab-1", clear: true });
+    await post(h, { clear: true });
+    expect(await lastViewport()).toEqual({ clear: true });
+  });
+
+  it("rejects malformed bodies with 400 before anything reaches the worker", async () => {
+    const h = mount(resolveConfig({}));
+    await post(h, { targetId: "tab-1", width: 333, height: 555 });
+    const before = await lastViewport();
+    const bad: Array<[string, unknown]> = [
+      ["empty body", {}],
+      ["missing height", { width: 400 }],
+      ["missing width", { height: 700 }],
+      ["zero width", { width: 0, height: 700 }],
+      ["negative height", { width: 400, height: -1 }],
+      ["string size", { width: "400", height: "700" }],
+      ["null size", { width: null, height: 700 }],
+      ["clear is not exactly true", { clear: "true" }],
+      ["empty targetId", { targetId: "", width: 400, height: 700 }],
+      ["non-string targetId", { targetId: 7, width: 400, height: 700 }],
+      ["non-string targetId on clear", { targetId: ["a"], clear: true }],
+      ["string deviceScaleFactor", { width: 400, height: 700, deviceScaleFactor: "2" }],
+      ["null deviceScaleFactor", { width: 400, height: 700, deviceScaleFactor: null }],
+      ["not JSON at all", "{nope"],
+    ];
+    for (const [label, body] of bad) {
+      const res = await post(h, body);
+      expect(res.statusCode, label).toBe(400);
+      const parsed = parseBody(res);
+      expect(parsed.ok, label).toBe(false);
+      expect(typeof parsed.error, label).toBe("string");
+    }
+    expect(parseBody(await post(h, {})).error).toBe("width and height (or clear) are required");
+    expect(await lastViewport()).toEqual(before);
+  });
+
+  it("passes the worker's 404 (unknown page) and 502 (CDP failure) through with their status", async () => {
+    const h = mount(resolveConfig({}));
+    const gone = await post(h, { targetId: "gone-tab", width: 400, height: 700 });
+    expect(gone.statusCode).toBe(404);
+    expect(parseBody(gone)).toEqual({ ok: false, error: "target not found" });
+    const broken = await post(h, { targetId: "cdp-broken", width: 400, height: 700 });
+    expect(broken.statusCode).toBe(502);
+    expect(parseBody(broken).ok).toBe(false);
+    expect(String(parseBody(broken).error)).toContain("timed out");
+  });
+
+  it("is refused while the frame relay is off, without spawning a worker", async () => {
+    const h = mount(resolveConfig({ disableFrameRelay: true }));
+    const res = await post(h, { width: 400, height: 700 });
+    expect(res.statusCode).toBe(200);
+    expect(parseBody(res).reason).toBe(FRAME_RELAY_DISABLED);
+    expect(parseBody(res).ok).toBe(false);
+    expect(h.spawns).toEqual([]);
+  });
+});
+
+// A finished agent script asks the worker to repair fitted pages (its own screenshot can knock a fit off a
+// page). The hook stays silent until the panel has applied a fit through this route.
+
+describe("viewport route arms the post-script repair", () => {
+  const ROUTE = "/api/ego/viewport";
+  let worker: FakeWorker;
+
+  beforeAll(async () => {
+    worker = await startFakeWorker();
+  });
+
+  afterAll(() => {
+    rmSync(stateFilePath(), { force: true });
+    killQuietly(worker);
+  });
+
+  beforeEach(async () => {
+    // Drop any hint an earlier test left behind: with no worker on record the hook disarms itself.
+    rmSync(stateFilePath(), { force: true });
+    await repairViewportFit();
+    writeWorkerState(worker.port, worker.pid);
+  });
+
+  const post = (h: Harness, body: unknown) => h.invoke(ROUTE, makeJsonReq(ROUTE, body));
+  const repairs = async () =>
+    (await (await fetch("http://127.0.0.1:" + worker.port + "/api/__repairs")).json() as { repairRequests: number; fits: number });
+
+  it("stays silent while no fit was applied", async () => {
+    await repairViewportFit();
+    expect((await repairs()).repairRequests).toBe(0);
+    expect(viewportFitHinted()).toBe(false);
+  });
+
+  it("is armed by an applied fit: the next finished script reaches the worker", async () => {
+    const h = mount(resolveConfig({}));
+    expect((await post(h, { targetId: "tab-1", width: 400, height: 700, deviceScaleFactor: 2 })).statusCode).toBe(200);
+    expect(viewportFitHinted()).toBe(true);
+    const before = (await repairs()).repairRequests;
+    await repairViewportFit();
+    expect((await repairs()).repairRequests).toBe(before + 1);
+  });
+
+  it("is not armed by a clear, a refused request, or a failed one", async () => {
+    const h = mount(resolveConfig({}));
+    await post(h, { targetId: "tab-1", clear: true });
+    await post(h, {});
+    await post(h, { targetId: "gone-tab", width: 400, height: 700 });
+    await post(h, { targetId: "cdp-broken", width: 400, height: 700 });
+    expect(viewportFitHinted()).toBe(false);
+    const before = (await repairs()).repairRequests;
+    await repairViewportFit();
+    expect((await repairs()).repairRequests).toBe(before);
+  });
+
+  it("disarms once the worker holds no fit any more", async () => {
+    const h = mount(resolveConfig({}));
+    await post(h, { targetId: "tab-1", width: 400, height: 700 });
+    await post(h, { targetId: "tab-1", clear: true });
+    const before = (await repairs()).repairRequests;
+    await repairViewportFit(); // the worker answers fits: 0 ...
+    expect((await repairs()).repairRequests).toBe(before + 1);
+    expect(viewportFitHinted()).toBe(false);
+    await repairViewportFit(); // ... so the next script costs nothing
+    expect((await repairs()).repairRequests).toBe(before + 1);
+  });
+});
+
+describe("viewport route without a live worker", () => {
+  it("answers 400 'no live agent browser' for a valid request, and never reaches a worker for an invalid one", async () => {
+    rmSync(stateFilePath(), { force: true });
+    const h = mount(resolveConfig({}));
+    const res = await h.invoke("/api/ego/viewport", makeJsonReq("/api/ego/viewport", { width: 400, height: 700 }));
+    expect(res.statusCode).toBe(400);
+    expect(parseBody(res)).toEqual({ ok: false, error: "no live agent browser" });
+
+    // Validation runs first: a malformed request must not even try to start a worker.
+    const spawnsBefore = h.spawns.length;
+    const bad = await h.invoke("/api/ego/viewport", makeJsonReq("/api/ego/viewport", {}));
+    expect(bad.statusCode).toBe(400);
+    expect(parseBody(bad).error).toBe("width and height (or clear) are required");
+    expect(h.spawns.length).toBe(spawnsBefore);
+  });
+});
+
+// ── manual release: POST /api/ego/release ───────────────────────────────────
+
+describe("release route (/api/ego/release)", () => {
+  const ROUTE = "/api/ego/release";
+  const call = (h: Harness, body?: unknown) => h.invoke(ROUTE, body === undefined ? makeReq(ROUTE, "POST") : makeJsonReq(ROUTE, body));
+
+  it("answers { ok: true, stopped: false } when no browser is running", async () => {
+    let calls = 0;
+    const h = mount(resolveConfig({}), { releaseBrowser: async () => { calls += 1; return { ok: true, stopped: false }; } });
+    const res = await call(h);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toContain("application/json");
+    expect(parseBody(res)).toEqual({ ok: true, stopped: false });
+    expect(calls).toBe(1);
+  });
+
+  it("answers { ok: true, stopped: true } once the browser was stopped", async () => {
+    const h = mount(resolveConfig({}), { releaseBrowser: async () => ({ ok: true, stopped: true }) });
+    const res = await call(h);
+    expect(res.statusCode).toBe(200);
+    expect(parseBody(res)).toEqual({ ok: true, stopped: true });
+  });
+
+  it("answers 502 { ok: false, error } when the stop failed, and when the stopper throws", async () => {
+    const failed = mount(resolveConfig({}), { releaseBrowser: async () => ({ ok: false, stopped: false, error: "ego-browser --stop exited with code 1" }) });
+    const res = await call(failed);
+    expect(res.statusCode).toBe(502);
+    expect(parseBody(res)).toEqual({ ok: false, error: "ego-browser --stop exited with code 1" });
+
+    const thrown = mount(resolveConfig({}), { releaseBrowser: async () => { throw new Error("spawn exploded"); } });
+    const crashed = await call(thrown);
+    expect(crashed.statusCode).toBe(502);
+    expect(parseBody(crashed)).toEqual({ ok: false, error: "spawn exploded" });
+
+    // A failure without a message still says something.
+    const silent = mount(resolveConfig({}), { releaseBrowser: async () => ({ ok: false, stopped: false }) });
+    expect(parseBody(await call(silent)).error).toBe("release failed");
+  });
+
+  it("ignores the request body entirely", async () => {
+    let calls = 0;
+    const h = mount(resolveConfig({}), { releaseBrowser: async () => { calls += 1; return { ok: true, stopped: true }; } });
+    expect(parseBody(await call(h, "{not json")).stopped).toBe(true);
+    expect(parseBody(await call(h, { stopped: false, evil: true })).stopped).toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  it("only releases for a POST the host admitted", async () => {
+    const releaseBrowser = vi.fn(async () => ({ ok: true, stopped: true }));
+    const h = mount(resolveConfig({}), { releaseBrowser });
+    const read = await h.invoke(ROUTE);
+    expect(read.statusCode).toBe(405);
+    expect(read.headers.allow).toBe("POST");
+    const req = makeReq(ROUTE, "POST");
+    req.headers.cookie = "other-cookie=1";
+    expect((await h.invoke(ROUTE, req)).statusCode).toBe(401);
+    expect(releaseBrowser).not.toHaveBeenCalled();
+    // a host that authorizes routes itself admits Desktop, which carries no web cookie
+    const desktop = mount(resolveConfig({}), { releaseBrowser, routeAuth: true });
+    const bare = makeReq(ROUTE, "POST");
+    bare.headers.cookie = "";
+    expect((await desktop.invoke(ROUTE, bare)).statusCode).toBe(200);
+    expect(releaseBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it("is idempotent: repeated releases keep answering 200", async () => {
+    const results = [{ ok: true, stopped: true }, { ok: true, stopped: false }, { ok: true, stopped: false }];
+    const h = mount(resolveConfig({}), { releaseBrowser: async () => results.shift()! });
+    expect((await call(h)).statusCode).toBe(200);
+    expect(parseBody(await call(h))).toEqual({ ok: true, stopped: false });
+    expect(parseBody(await call(h))).toEqual({ ok: true, stopped: false });
+  });
+
+  it("is refused while the frame relay is off and never calls the stopper", async () => {
+    let calls = 0;
+    const h = mount(resolveConfig({ disableFrameRelay: true }), { releaseBrowser: async () => { calls += 1; return { ok: true, stopped: true }; } });
+    const res = await call(h);
+    expect(parseBody(res).reason).toBe(FRAME_RELAY_DISABLED);
+    expect(parseBody(res).ok).toBe(false);
+    expect(calls).toBe(0);
+  });
+
+  it("reports an honest 502 when the host build wires no stopper", async () => {
+    const h = mount(resolveConfig({}));
+    const res = await call(h);
+    expect(res.statusCode).toBe(502);
+    expect(parseBody(res).ok).toBe(false);
+  });
+
+  it("works without any worker (it never touches one)", async () => {
+    rmSync(stateFilePath(), { force: true });
+    const h = mount(resolveConfig({}), { releaseBrowser: async () => ({ ok: true, stopped: true }) });
+    expect(parseBody(await call(h)).stopped).toBe(true);
+    expect(h.spawns).toEqual([]);
+  });
+});
+
+// ── panel "+" / address bar: POST /api/ego/open-window ──────────────────────
+
+describe("open-window route (/api/ego/open-window)", () => {
+  const ROUTE = "/api/ego/open-window";
+  const open = async (body: unknown, opts: { relayOff?: boolean } = {}) => {
+    const calls: Array<{ url: string; sessionId?: string; argc: number }> = [];
+    const h = mount(resolveConfig(opts.relayOff ? { disableFrameRelay: true } : {}), {
+      openPanelWindow: async (...args: unknown[]) => {
+        calls.push({ url: args[0] as string, sessionId: args[1] as string | undefined, argc: args.length });
+        return { ok: true, targetId: "T9" };
+      },
+    });
+    const res = await h.invoke(ROUTE, makeJsonReq(ROUTE, body));
+    return { res, calls };
+  };
+
+  it("forwards the calling conversation's sessionId (trimmed) next to the url", async () => {
+    const { res, calls } = await open({ url: "https://example.com/a", sessionId: "  session-3f2a1b9c-aaaa  " });
+    expect(res.statusCode).toBe(200);
+    expect(parseBody(res)).toEqual({ ok: true, targetId: "T9" });
+    expect(calls).toEqual([{ url: "https://example.com/a", sessionId: "session-3f2a1b9c-aaaa", argc: 2 }]);
+  });
+
+  it("accepts the 1 and 200 character boundaries", async () => {
+    expect((await open({ sessionId: "x" })).calls[0]!.sessionId).toBe("x");
+    const longest = "s".repeat(200);
+    expect((await open({ sessionId: longest })).calls[0]!.sessionId).toBe(longest);
+  });
+
+  it("ignores an absent or invalid sessionId — today's behaviour, never a 400", async () => {
+    const invalid: unknown[] = [undefined, "", "   ", "s".repeat(201), 123, null, true, ["abc"], { id: "abc" }];
+    for (const sessionId of invalid) {
+      const { res, calls } = await open({ url: "https://example.com", sessionId });
+      expect(res.statusCode, JSON.stringify(sessionId)).toBe(200);
+      expect(calls, JSON.stringify(sessionId)).toEqual([{ url: "https://example.com", sessionId: undefined, argc: 2 }]);
+    }
+  });
+
+  it("keeps the url handling unchanged (empty → about:blank) and the response shape", async () => {
+    const { res, calls } = await open({ sessionId: "session-abc" });
+    expect(parseBody(res)).toEqual({ ok: true, targetId: "T9" });
+    expect(calls[0]!.url).toBe("about:blank");
+  });
+
+  it("is still refused while the relay is off, without calling the opener", async () => {
+    const { res, calls } = await open({ url: "https://example.com", sessionId: "session-abc" }, { relayOff: true });
+    expect(parseBody(res).reason).toBe(FRAME_RELAY_DISABLED);
+    expect(calls).toEqual([]);
   });
 });
 

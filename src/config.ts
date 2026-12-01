@@ -38,6 +38,10 @@ const prefs = {
   // flushes (observed ~60s later, not immediately). Opt-in: it weakens at-rest
   // cookie encryption. The vendored runtime only appends the flag on darwin.
   useMockKeychain: z.boolean().description('macOS only: launch Chrome with --use-mock-keychain so cookies persist to disk (fixes an empty Default/Cookies jar on Chrome 156+/macOS 27, issue #93). Weakens at-rest cookie encryption; requires a browser cold start.'),
+  // macOS shows a Dock icon (and can steal focus) for every headed Chrome the agent
+  // starts. Headless has neither; the panel's "Pop out window" takes the browser over
+  // visually whenever the user wants to see or drive it.
+  headless: z.boolean().description('Run the agent browser headless: no window and no Dock icon. Use "Pop out window" in the Agent Browser panel to take over visually. Takes effect on the next browser cold start.'),
   captureBackend: backend.description('Capture backend: auto, cdp, or ffmpeg.'),
   streamProfile: profile.description('Capture quality profile.'),
   cdpFps: z.number().min(5).max(30).step(1).description('CDP preview FPS.'),
@@ -304,6 +308,7 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
     // stays off, so Windows/Linux and macOS setups that already persist cookies
     // keep their stronger at-rest encryption).
     useMockKeychain: typeof config.useMockKeychain === 'boolean' ? config.useMockKeychain : config.useMockKeychain === 'true' || config.useMockKeychain === '1' || config.useMockKeychain === 1,
+    headless: typeof config.headless === 'boolean' ? config.headless : config.headless === 'true' || config.headless === '1' || config.headless === 1,
     // Default true: two sessions silently sharing one space was the root of
     // cross-session tab theft. Explicit opt-out keeps the old shared space.
     sessionScopedSpaces: typeof config.sessionScopedSpaces === 'boolean'

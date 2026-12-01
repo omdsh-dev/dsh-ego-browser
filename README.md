@@ -298,7 +298,11 @@ dsh plugin --profile <profile> add ./dsh-ego-browser-0.15.3.tgz
 
 观察窗设置中可选 `captureBackend=auto|cdp|ffmpeg`（默认 `auto`，当前解析为 CDP）、画质档位、CDP FPS/JPEG 质量/最大宽度，以及 FFmpeg FPS/最大宽度/码率/编码器/自定义路径。插件先检测自定义路径、系统 PATH 和托管缓存；检测到兼容 FFmpeg 前，设置页禁止选择 FFmpeg，并提供固定版本的一键下载。GitHub 下载可用 `githubMirror` 替换 `https://github.com`，例如 `https://gh-proxy.com/github.com`。FFmpeg 码率范围为 500-20000 kbps，低/平衡/高档默认 2000/4000/8000 kbps。
 
-其他开关：`isolateSpaces`（任务空间沙盒隔离，默认关）、`sessionScopedSpaces`（**每个 DSH 会话一个独立任务空间**，默认开——会话/子代理互不抢标签；关闭后所有会话共用一个空间）、`idleTimeoutMin`（空闲 N 分钟后自动回收后台浏览器，默认 0=关）、`disableFrameRelay`（**禁用画面回传**，默认关）。
+其他开关：`isolateSpaces`（任务空间沙盒隔离，默认关）、`sessionScopedSpaces`（**每个 DSH 会话一个独立任务空间**，默认开——会话/子代理互不抢标签；关闭后所有会话共用一个空间）、`idleTimeoutMin`（空闲 N 分钟后自动回收后台浏览器，默认 0=关）、`headless`（**无头模式**，默认关）、`disableFrameRelay`（**禁用画面回传**，默认关）。
+
+**无头模式（`headless`）**：不显示窗口、不在 Dock 出现（macOS 上每个有头 Chrome 都会在 Dock 里冒出一个图标并可能抢焦点）；需要接管时在观察窗点「弹出窗口」。下次浏览器冷启动生效（`ego-browser --stop` 或等空闲回收）。显式设置的 `EGO_LINUX_HEADLESS` 环境变量（包括 `0`）优先于该设置；设置关闭时不会强制有头。
+
+**手动释放**：在观察窗打开「⋯」，选择「释放浏览器」后再点一次确认，停止后台浏览器（`POST /api/ego/release`，与空闲回收是同一条停止路径；本来就没在运行时返回 `{"ok":true,"stopped":false}`），下次 `ego_*` 调用自动冷启动。
 
 **禁用画面回传（`disableFrameRelay`）**：开启后插件不再回传任何画面——不启动 ego-cast worker（因此不会做 CDP/WGC 屏幕采集、不会 ffmpeg 拉流与 fMP4 封装），`/api/ego/stream`、`/api/ego/video` 及 worker 相关路由改为返回 `{"ok":false,"reason":"frame relay disabled"}`，观察窗不再建立任何拉流连接并显示禁用态提示。`ego_*` 工具本身完全不受影响（浏览器照常开，快照/点击/输入/截图照常工作）。开关是配置项，保存后立即生效：正在跑的 worker 会被停掉，重新开启后自动恢复。
 
@@ -388,12 +392,14 @@ When the existing metadata response includes `capture`, the panel displays its b
 
 ## 观察窗怎么用
 
-右下角 **🌐 常驻小球** → 点开：
+从 DSH 右侧栏打开「Agent 浏览器」。
 
-- **主画面**：agent 当前页面实况；点击/拖动/滚轮直接操作页面，Ctrl+滚轮缩放视图、Ctrl+拖动平移，双击复位。点击画面后可直接键盘输入，支持中文 IME、粘贴、Tab/Enter/方向键及 Ctrl/Cmd 快捷键。
-- **标签页条**：顶部横排，点选切换，`×` 关闭。
-- **历史抽屉**（🕘）：按时间回看访问轨迹。
-- **尺寸同步（🔒/🔓）与尺寸预设**：在「打开真实页 / 弹出窗口」按钮行。解锁**本身不改窗口**；之后拖动右侧边栏宽度，或拖观察窗的**右侧 / 底部 / 右下角手柄**，窗口按拖动**增量** 1:1 缩放（CDP 窗口 bounds，页面按新尺寸重排）。**尺寸预设** 提供 16:9 / 4:3 / 21:9 / 1:1 / 9:16（保持当前宽度、按比例设高度）。页面标题与 URL 显示在实时状态栏那一行。无头浏览器没有窗口可调，需先点「弹出窗口」。
+- **标签页列表**。当前页和同一会话的其他标签页排成一列，每个页面一个边框，顶部是它自己的工具栏：后退、前进、刷新、地址栏、纵向填充、关闭，下面是画面和页面名称。在哪个标签页的地址栏输入网址，就只跳转哪个标签页；点其他标签页的画面或名称，把它切成当前页。
+- **全部页面**。顶栏右侧的「全部页面」按钮打开当前会话所有页面的紧凑缩略图卡片，点卡片回到该页面。「其他会话」默认折叠，展开后只读。
+- **实况操作**。点击当前页画面后，可直接键入、粘贴或操作网页。Ctrl+滚轮缩放预览，Ctrl+拖动平移，双击复位。
+- **更多菜单**。「⋯」提供访问历史、窗口尺寸同步和预设、弹出 Chrome 窗口及释放浏览器。需要在桌面接管无头浏览器时，点「弹出窗口」。
+- **适配侧栏**（`POST /api/ego/viewport`）。适配使用 CDP 采集。点「纵向填充」后拖动侧栏，网页会随之重排；切到别的页面或回到全部页面时恢复。FFmpeg 采集依赖桌面窗口，可切换到 CDP 使用适配。设备指标仿真把页面视口直接设成侧栏大小（Chrome 窗口缩不到约 500px 以下，所以不能靠改窗口）。body `{ targetId?, width, height, deviceScaleFactor? }` 应用、`{ targetId?, clear: true }` 清除；宽高限制在 240×160–3840×2160，`deviceScaleFactor` 限制在 1–3（省略时为 1）。注意 `deviceScaleFactor` 只改变**页面看到的** `devicePixelRatio`（DPR 媒体查询、`srcset` 选图），**不会让预览更清晰**：CDP screencast、静止页面的补拍帧、快照与缩略图的像素宽度始终是 CSS 像素宽度（运行时以 `--force-device-scale-factor=1` 启动 Chrome；实测 dpr 1/2/3 下都是 400 宽），点击坐标请按帧里的 `vw`/`vh`（CSS 像素）换算。已适配的页面在 `/api/ego/spaces` 里带 `fit: { width, height, deviceScaleFactor }`；适配或清除后观察窗约 0.2 秒内即拿到新尺寸的画面（即使页面本身不重绘）。agent 自己的 `ego_screenshot` 会把已适配页面的 DPR 重置为 1（甚至丢掉适配）；只要用过适配，每次 ego_* 脚本结束后 host 会让 worker 检查并恢复，通常几十毫秒内完成。
+- **在当前会话的空间打开**。`POST /api/ego/open-window` 可带 `sessionId`，开启会话级空间时新页面落在该会话自己的空间，默认格式为 `dsh-agent-<sid8>`。
 - 操作时下方网址行就地显示提示，2 秒后恢复。
 - 面板关闭、sidebar Tab 隐藏或组件卸载后，1.5 秒宽限结束即停止画面生产。仅把 DSH 窗口切到后台不会停止串流，避免回前台时反复重建 WGC/FFmpeg；异常关闭由 120 秒 worker lease 超时兜底。
 

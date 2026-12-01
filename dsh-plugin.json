@@ -199,6 +199,22 @@
             },
             {
               "path": [
+                "headless"
+              ],
+              "label": "Headless browser (no window, no Dock icon)",
+              "kind": "boolean",
+              "hint": "Run the agent browser without a window or Dock icon. Use \"Pop out window\" in the Agent Browser panel to take over visually. Takes effect on the next browser cold start.",
+              "titles": {
+                "en": "Headless browser (no window, no Dock icon)",
+                "zh": "无头浏览器（无窗口、无 Dock 图标）"
+              },
+              "hintTitles": {
+                "en": "Run the agent browser without a window or Dock icon. Use \"Pop out window\" in the Agent Browser panel to take over visually. Takes effect on the next browser cold start.",
+                "zh": "后台浏览器不显示窗口、不在 Dock 出现；需要接管时在观察窗点「弹出窗口」。下次浏览器冷启动生效。"
+              }
+            },
+            {
+              "path": [
                 "trajectory"
               ],
               "label": "Record tool trajectories",

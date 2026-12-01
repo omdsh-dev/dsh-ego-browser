@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { clampViewportSize, computeWindowBounds, widthWithDelta, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH } from '../src/worker/window-size.ts'
+import { clampDeviceScaleFactor, clampEmulatedViewport, clampViewportSize, computeWindowBounds, widthWithDelta, MIN_VIEWPORT_HEIGHT, MIN_VIEWPORT_WIDTH } from '../src/worker/window-size.ts'
 
 describe('clampViewportSize', () => {
   it('clamps both dimensions into the sane range', () => {
@@ -8,6 +8,53 @@ describe('clampViewportSize', () => {
     expect(clampViewportSize(1000, 700)).toEqual({ width: 1000, height: 700 })
   })
 })
+
+describe('clampEmulatedViewport', () => {
+  it('lets a sidebar-narrow viewport through, below the window floor', () => {
+    expect(clampEmulatedViewport(280, 520)).toEqual({ width: 280, height: 520 });
+    expect(clampEmulatedViewport(400, 700)).toEqual({ width: 400, height: 700 });
+  });
+
+  it('floors slivers at 240x160 and caps at the 3840x2160 ceiling', () => {
+    expect(clampEmulatedViewport(10, 10)).toEqual({ width: 240, height: 160 });
+    expect(clampEmulatedViewport(239, 159)).toEqual({ width: 240, height: 160 });
+    expect(clampEmulatedViewport(240, 160)).toEqual({ width: 240, height: 160 });
+    expect(clampEmulatedViewport(9999, 9999)).toEqual({ width: 3840, height: 2160 });
+  });
+
+  it('rounds to whole CSS pixels', () => {
+    expect(clampEmulatedViewport(399.6, 700.4)).toEqual({ width: 400, height: 700 });
+  });
+
+  it('never lets a non-finite value reach a CDP command', () => {
+    expect(clampEmulatedViewport(Number.NaN, Number.POSITIVE_INFINITY)).toEqual({ width: 240, height: 160 });
+  });
+});
+
+describe('clampDeviceScaleFactor', () => {
+  it('treats anything that is not a finite number as "no HiDPI request"', () => {
+    expect(clampDeviceScaleFactor(undefined)).toBe(1);
+    expect(clampDeviceScaleFactor(null)).toBe(1);
+    expect(clampDeviceScaleFactor(Number.NaN)).toBe(1);
+    expect(clampDeviceScaleFactor(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(clampDeviceScaleFactor('2')).toBe(1);
+  });
+
+  it('raises a sub-1 ratio to 1 and caps at 3', () => {
+    expect(clampDeviceScaleFactor(0.2)).toBe(1);
+    expect(clampDeviceScaleFactor(0)).toBe(1);
+    expect(clampDeviceScaleFactor(-2)).toBe(1);
+    expect(clampDeviceScaleFactor(9)).toBe(3);
+    expect(clampDeviceScaleFactor(3)).toBe(3);
+  });
+
+  it('keeps an in-range ratio and rounds it to two decimals', () => {
+    expect(clampDeviceScaleFactor(1)).toBe(1);
+    expect(clampDeviceScaleFactor(2)).toBe(2);
+    expect(clampDeviceScaleFactor(2.456)).toBe(2.46);
+    expect(clampDeviceScaleFactor(1.25)).toBe(1.25);
+  });
+});
 
 describe('widthWithDelta', () => {
   it('moves the viewport width by the drag delta', () => {

@@ -46,7 +46,7 @@ import { importLoginCookiesFromExtension } from './login-extension.ts'
 import { BrowserStateStore } from './browser-state.ts'
 import { installTui } from './tui/integration.ts'
 import { installBrowserPanel } from './tui/panel.ts'
-import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserState, readTaskSpaceGroups } from './worker-client.ts'
+import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserState, readTaskSpaceGroups, repairViewportFit } from './worker-client.ts'
 import { safeLocatorSummary, toolCallTitle } from './tui/presentation.ts'
 import { initCastServer, markEgoToolCall, getLastEgoActivity, publishCursor } from './cast-server.ts'
 import { EGO_HELP_DOCS, isEgoHelpVisible, renderEgoHelpList } from './help.ts'
@@ -624,6 +624,13 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
   if (env.EGO_LINUX_HEADLESS === undefined && isHeadlessDetected(platform, env)) {
     env.EGO_LINUX_HEADLESS = '1'
   }
+  // The `headless` setting opts a desktop into the same mode: no window and, on
+  // macOS, no Dock icon for the agent's Chrome. Only the setting's `true` writes
+  // anything, and only when the env var is unset — an explicit EGO_LINUX_HEADLESS
+  // (including "0") always wins, and `false` never forces a headed browser.
+  if (env.EGO_LINUX_HEADLESS === undefined && cfg?.headless === true) {
+    env.EGO_LINUX_HEADLESS = '1'
+  }
   // User-configured extra Chrome args (settings field `chromeArgs`). Bridge to
   // EGO_LINUX_EXTRA_ARGS, which the vendored runtime's launch() spreads into
   // the Chrome argv. A user-set env var wins (escape hatch for power users).
@@ -773,11 +780,133 @@ async function openAgentWindow(ctx: EgoContext, cfg: EgoRuntimeConfig): Promise<
   }
 }
 
+/** Outcome of {@link stopAgentBrowser}. */
+export interface StopAgentBrowserResult {
+  ok: boolean
+  /** True only when a live browser was confirmed gone after `--stop`. */
+  stopped: boolean
+  /** Why nothing was stopped when that is not an error. */
+  reason?: 'not-running'
+  error?: string
+}
+
+export interface StopAgentBrowserOptions {
+  /** How long to keep checking that the browser pid is gone once `--stop` exited 0. 0 = a single check. */
+  settleMs?: number
+  /** Runs once, right before `--stop` is spawned and only when a state file exists. */
+  beforeStop?: () => void
+}
+
+/**
+ * Stop the backing browser with the runtime's own `--stop` (graceful
+ * `Browser.close`, then SIGTERM) and confirm the process is gone. This is the
+ * single stop path: the idle reaper and `POST /api/ego/release` both use it.
+ *
+ * A missing `browser.json` means nothing is running — that is a success with
+ * `stopped: false`, never an error, and no process is spawned. A stale file
+ * (pid already dead) still runs `--stop` so the stale state and profile lock are
+ * cleaned up, and reports `stopped: false`. A resident `--serve` process is
+ * deliberately left alone: it notices the closed CDP channel on its next request
+ * and the plugin's cold-start path respawns it (see `runEgoScript`).
+ */
+export async function stopAgentBrowser(
+  ctx: EgoContext,
+  cfg: { egoBin: string } & Partial<ResolvedConfig>,
+  { settleMs = 0, beforeStop }: StopAgentBrowserOptions = {},
+): Promise<StopAgentBrowserResult> {
+  try {
+    const e = process.env
+    const isWin = process.platform === 'win32'
+    const home = e.HOME || e.USERPROFILE || (isWin ? e.LOCALAPPDATA || '' : homedir())
+    const stateDir =
+      e.EGO_LINUX_STATE_DIR ||
+      (isWin
+        ? (e.LOCALAPPDATA || `${home}\\AppData\\Local`) + '\\ego-lite-linux'
+        : `${e.XDG_STATE_HOME || `${home}/.local/state`}/ego-lite-linux`)
+    const { readFile } = await import('node:fs/promises')
+    let stateText: string
+    try {
+      stateText = await readFile(`${stateDir}/browser.json`, 'utf8')
+    } catch {
+      return { ok: true, stopped: false, reason: 'not-running' } // no state file → no browser
+    }
+    // `kill(pid, 0)` signals nothing: it only reports whether the pid exists.
+    let livePid: number | undefined
+    try {
+      const pid = JSON.parse(stateText).pid
+      if (Number.isInteger(pid) && pid > 0) {
+        process.kill(pid, 0)
+        livePid = pid
+      }
+    } catch { /* unreadable pid, or not alive: --stop below still clears the stale state */ }
+    beforeStop?.()
+    const handle = ctx.subprocess.spawn({
+      argv: [process.execPath, cfg.egoBin, '--stop'],
+      cwd: process.cwd(),
+      env: resolveEgoEnv(cfg),
+      stdio: {
+        stdin: { data: '' },
+        stdout: { maxBytes: 1024 },
+        stderr: { maxBytes: 1024 },
+      },
+      graceMs: 8_000,
+    })
+    const outcome = await handle.done
+    if (outcome.exitCode !== 0) {
+      const stderr = readAll(handle.collected.stderr).trim()
+      return {
+        ok: false,
+        stopped: false,
+        error: stderr || `ego-browser --stop exited with ${outcome.exitCode !== null ? `code ${outcome.exitCode}` : `signal ${String(outcome.signal)}`}`,
+      }
+    }
+    if (livePid === undefined) return { ok: true, stopped: false, reason: 'not-running' }
+    const deadline = Date.now() + settleMs
+    for (;;) {
+      try {
+        process.kill(livePid, 0)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return { ok: true, stopped: true }
+      }
+      if (Date.now() >= deadline) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    return { ok: false, stopped: false, error: 'the browser process is still running after --stop' }
+  } catch (err) {
+    return { ok: false, stopped: false, error: describeSpawnFailure(err) }
+  }
+}
+
+/**
+ * The task space a panel-initiated page belongs to. With a calling conversation
+ * (`sessionId`) and session-scoped spaces on, that is the space its own ego_*
+ * tools default to (`dsh-agent-<sid8>`), so the page shows up in that
+ * conversation's panel instead of the shared one. Everything else — no
+ * sessionId, or scoping off — keeps the pre-existing shared default.
+ *
+ * The base is the CONFIGURED default (what the per-session tracker is seeded
+ * with), not `cfg.defaultSpace`: that getter resolves through whichever tool
+ * call happens to be in flight, which this HTTP-initiated path must not inherit.
+ * @internal exported for tests
+ */
+export function panelSpaceName(
+  cfg: { configuredDefaultSpace?: string | number; defaultSpace: string | number; sessionScopedSpaces?: boolean },
+  sessionId?: string,
+): string | number {
+  const shared = str(cfg.defaultSpace, DEFAULT_SPACE)
+  if (sessionId === undefined || sessionId === '' || cfg.sessionScopedSpaces === false) return shared
+  const base = cfg.configuredDefaultSpace ?? DEFAULT_SPACE
+  const scoped = spaceNameForSession(sessionId, base, true)
+  // An id with no usable characters yields no scoped name; treat it as absent.
+  return scoped === base ? shared : scoped
+}
+
 /** Open a new real Chrome window for the watch panel's `+` button. */
 async function openPanelWindow(
   ctx: EgoContext,
   cfg: EgoRuntimeConfig,
   url: string,
+  sessionId?: string,
 ): Promise<{ ok: boolean; targetId?: string; error?: string }> {
   const wanted = url.trim() === '' ? 'about:blank' : url.trim()
   if (!/^(https?:\/\/|about:blank$)/i.test(wanted)) {
@@ -785,7 +914,7 @@ async function openPanelWindow(
   }
   try {
     const result = await runWithStaleSpaceRetry(ctx, cfg, {}, () =>
-      `${useSpace(str(cfg.defaultSpace, DEFAULT_SPACE))}` +
+      `${useSpace(panelSpaceName(cfg, sessionId))}` +
       `const __created = await ego.createWindow(${j(wanted)})\n` +
       `console.log('${SENTINEL}' + JSON.stringify({ ok: true, targetId: __created && __created.targetId ? __created.targetId : null }))\n`,
     )
@@ -810,13 +939,19 @@ export async function runWithStaleSpaceRetry(
   buildScript: () => string,
   graceOverrideMs?: number,
 ): Promise<WarmupResult> {
-  let result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
-  if (!result.ok && /task space not found: \d+/.test(result.error ?? '')) {
-    cfg.spaceTracker.resetToName()
-    result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+  try {
+    let result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+    if (!result.ok && /task space not found: \d+/.test(result.error ?? '')) {
+      cfg.spaceTracker.resetToName()
+      result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+    }
+    if (!result.ok && isColdStartError(result.error ?? '')) cfg.onColdStartFailure?.()
+    return result
+  } finally {
+    // The script's own CDP session (a screenshot, an emulation prelude) may have knocked a panel "fit to
+    // sidebar" off the page; have the worker put it back. Does nothing unless a fit was applied.
+    void repairViewportFit()
   }
-  if (!result.ok && isColdStartError(result.error ?? '')) cfg.onColdStartFailure?.()
-  return result
 }
 /** Find the last line carrying the sentinel and JSON-parse its payload. */
 function parseSentinel(stdout: string): Record<string, unknown> | undefined {
@@ -877,6 +1012,8 @@ interface EgoRuntimeConfig {
   readonly chromePath: string
   /** macOS only: pass --use-mock-keychain to Chrome so cookies flush to disk (#93). */
   readonly useMockKeychain: boolean
+  /** Run the agent browser headless (no window, no Dock icon). Read on every spawn; applies at the next cold start. */
+  readonly headless: boolean
   readonly captureBackend: ResolvedConfig['captureBackend']
   readonly streamProfile: ResolvedConfig['streamProfile']
   readonly cdpFps: number
@@ -1007,7 +1144,7 @@ function stopResidentTransport(): void {
  */
 export function ensureResidentTransport(cfg: EgoRuntimeConfig): ResidentProcess {
   const extraCliArgs = filterArgs(cfg.egoCliArgs ?? '', EGO_CLI_BLOCKED)
-  const key = JSON.stringify([cfg.egoBin, extraCliArgs])
+  const key = JSON.stringify([cfg.egoBin, extraCliArgs, cfg.headless === true])
   if (residentTransport !== null && residentTransportKey === key && residentTransport.alive) {
     return residentTransport
   }
@@ -2244,7 +2381,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // entry + user-layer overrides) feeds `chromePath` + cast settings into cfg
   // via getters so every spawn reads the latest value without re-registration.
   const settingKeys = [
-    'chromePath', 'useMockKeychain', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
+    'chromePath', 'useMockKeychain', 'headless', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
     'cdpMaxWidth', 'cdpBackstopIntervalMs', 'ffmpegFps', 'ffmpegMaxWidth', 'ffmpegBitrateKbps',
     'ffmpegEncoder', 'ffmpegPath', 'githubMirror', 'egoCliArgs', 'chromeArgs',
     'castFpsCap', 'screencastQuality', 'screencastMaxWidth', 'backstopIntervalMs',
@@ -2322,6 +2459,8 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     // #93: read on every spawn via resolveEgoEnv, so a settings toggle applies to
     // the next browser cold start without a host restart.
     get useMockKeychain() { return resolveConfig(bridge.source() as RawConfig).useMockKeychain },
+    // Read on every spawn via resolveEgoEnv, like useMockKeychain: it only matters when the browser cold-starts.
+    get headless() { return resolveConfig(bridge.source() as RawConfig).headless },
     // Live getters: the viewport prelude is rebuilt for every call, so a GUI
     // edit takes effect on the next ego_* call without a restart.
     get viewportWidth() { return resolveConfig(bridge.source() as RawConfig).viewportWidth },
@@ -2425,6 +2564,11 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // forever, zero errors). The official optional-service pattern is a nested
   // inject: the callback runs only once the service is available, and no-ops
   // on hosts without a web server (TUI / headless stay tools-only).
+  // Manual "release browser" (POST /api/ego/release): the idle reaper's stop,
+  // on demand. Concurrent requests share one `--stop` instead of racing two.
+  let releaseInFlight: Promise<StopAgentBrowserResult> | null = null
+  const releaseBrowser = (): Promise<StopAgentBrowserResult> =>
+    (releaseInFlight ??= stopAgentBrowser(ctx, cfg, { settleMs: 3_000 }).finally(() => { releaseInFlight = null }))
   ctx.inject?.(['webServer'], (wctx) => {
     try {
       // The watch panel's host control plane (status snapshot + watch lease)
@@ -2439,7 +2583,8 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
         () => openAgentWindow(ctx, cfg),
         (opts) => importLoginCookies(opts, { subprocess: ctx.subprocess }),
         () => residentDiagnostics(cfg) as unknown as Record<string, unknown>,
-        (url) => openPanelWindow(ctx, cfg, url),
+        (url, sessionId) => openPanelWindow(ctx, cfg, url, sessionId),
+        releaseBrowser,
       )
       if (surface !== undefined) {
         // The protocol package is an optional peer: a tools-only/headless
@@ -2477,7 +2622,6 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // (2-4s). Watching the panel does NOT count as activity (documented in the
   // setting hint). Runs on a 60s interval; cleanup clears the timer.
   ctx.effect?.(() => {
-    if (cfg.idleTimeoutMin <= 0) return
     let reapedFor = 0 // the activity timestamp we already reaped for
     const timer = setInterval(() => {
       void (async () => {
@@ -2485,59 +2629,22 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
           const last = getLastEgoActivity()
           if (!shouldReapBrowser(Date.now(), last, cfg.idleTimeoutMin)) return
           if (last <= reapedFor) return // already reaped for this idle stretch
-          // Only reap when the state file says a browser is up. A stale
-          // browser.json makes --stop a harmless no-op, so no pid liveness
-          // check is needed here.
-          const e = process.env
-          const isWin = process.platform === 'win32'
-          const home = e.HOME || e.USERPROFILE || (isWin ? e.LOCALAPPDATA || '' : homedir())
-          const stateDir =
-            e.EGO_LINUX_STATE_DIR ||
-            (isWin
-              ? (e.LOCALAPPDATA || `${home}\\AppData\\Local`) + '\\ego-lite-linux'
-              : `${e.XDG_STATE_HOME || `${home}/.local/state`}/ego-lite-linux`)
-          const { readFile } = await import('node:fs/promises')
-          let reapedPid: number | undefined
-          try {
-            const stateText = await readFile(`${stateDir}/browser.json`, 'utf8')
-            if (tui.hasToast()) {
-              try {
-                const pid = JSON.parse(stateText).pid
-                if (Number.isInteger(pid) && pid > 0) {
-                  process.kill(pid, 0)
-                  reapedPid = pid
-                }
-              } catch { /* Only announce a confirmed live browser being stopped. */ }
-            }
-          } catch {
-            return // no state file → no browser → nothing to reap
-          }
-          reapedFor = last
-          ctx.logger?.info?.(`ego-browser: idle reaper stopping the backing browser after ${cfg.idleTimeoutMin}min without ego_* activity`)
-          const handle = ctx.subprocess.spawn({
-            argv: [process.execPath, cfg.egoBin, '--stop'],
-            cwd: process.cwd(),
-            env: resolveEgoEnv(cfg),
-            stdio: {
-              stdin: { data: '' },
-              stdout: { maxBytes: 1024 },
-              stderr: { maxBytes: 1024 },
+          // stopAgentBrowser only spawns when the state file says a browser is
+          // up (a stale browser.json makes --stop a harmless no-op), and
+          // reports `stopped` only for a live browser it confirmed gone.
+          const result = await stopAgentBrowser(ctx, cfg, {
+            beforeStop: () => {
+              reapedFor = last
+              ctx.logger?.info?.(`ego-browser: idle reaper stopping the backing browser after ${cfg.idleTimeoutMin}min without ego_* activity`)
             },
-            graceMs: 8_000,
           })
-          void handle.done.then(outcome => {
-            if (outcome.exitCode !== 0 || reapedPid === undefined || !tui.hasToast()) return
-            try { process.kill(reapedPid, 0) } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-                tui.toast('Agent Browser stopped after the idle timeout.', 'success')
-              }
-            }
-          }).catch(() => null)
+          if (result.stopped && tui.hasToast()) tui.toast('Agent Browser stopped after the idle timeout.', 'success')
         } catch {
           // never let the reaper throw
         }
       })()
     }, 60_000)
+    timer.unref()
     return () => clearInterval(timer)
   }, 'ego-browser: idle reaper')
   // #56: stop the resident --serve process when the plugin unmounts. The
@@ -4524,6 +4631,7 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
           } catch { /* ignore */ }
         }
         lines.push('headless override: ' + (e.EGO_LINUX_HEADLESS ? 'yes (' + e.EGO_LINUX_HEADLESS + ')' : 'no'))
+        lines.push('headless setting: ' + (cfg.headless ? 'on (an explicit EGO_LINUX_HEADLESS env var still wins; applies at the next browser cold start)' : 'off'))
         lines.push('npm/node: ' + process.version)
         return { ok: true, report: lines.join('\n') }
       },

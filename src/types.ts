@@ -173,6 +173,8 @@ export interface ResolvedConfig {
   chromePath: string
   /** macOS only: pass `--use-mock-keychain` to Chrome so cookies flush to disk (issue #93). */
   useMockKeychain: boolean
+  /** Run the agent browser headless (no window, no Dock icon). Bridged to EGO_LINUX_HEADLESS unless the env var is already set. */
+  headless: boolean
   captureBackend: 'auto' | 'cdp' | 'ffmpeg'
   streamProfile: 'low' | 'balanced' | 'high'
   cdpFps: number

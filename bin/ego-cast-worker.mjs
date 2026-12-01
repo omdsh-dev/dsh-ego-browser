@@ -5,7 +5,7 @@ import { constants, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { execFile as execFile$1, execFileSync, spawn } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 // \0rolldown/runtime.js
 var __create = Object.create;
@@ -30,7 +30,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 	enumerable: true
 }) : target, mod));
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/constants.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/constants.js
 var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const BINARY_TYPES = [
 		"nodebuffer",
@@ -52,8 +52,9 @@ var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		NOOP: () => {}
 	};
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/buffer-util.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/buffer-util.js
 var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
+	const { websocketMask, websocketUnmask } = __require("http");
 	const { EMPTY_BUFFER } = require_constants();
 	const FastBuffer = Buffer[Symbol.species];
 	/**
@@ -138,8 +139,16 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		toBuffer,
 		unmask: _unmask
 	};
-	/* istanbul ignore else  */
-	if (!process.env.WS_NO_BUFFER_UTIL) try {
+	if (websocketMask) {
+		module.exports.mask = function(source, mask, output, offset, length) {
+			if (length < 24) _mask(source, mask, output, offset, length);
+			else websocketMask(source, mask, output, offset, length);
+		};
+		module.exports.unmask = function(buffer, mask) {
+			if (buffer.length < 24) _unmask(buffer, mask);
+			else websocketUnmask(buffer, mask);
+		};
+	} else if (!process.env.WS_NO_BUFFER_UTIL) try {
 		const bufferUtil = __require("bufferutil");
 		module.exports.mask = function(source, mask, output, offset, length) {
 			if (length < 48) _mask(source, mask, output, offset, length);
@@ -151,7 +160,7 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/limiter.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/limiter.js
 var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const kDone = Symbol("kDone");
 	const kRun = Symbol("kRun");
@@ -201,7 +210,7 @@ var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Limiter;
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/permessage-deflate.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/permessage-deflate.js
 var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const zlib = __require("zlib");
 	const bufferUtil = require_buffer_util();
@@ -536,7 +545,7 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 		this[kCallback](err);
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/validation.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/validation.js
 var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { isUtf8 } = __require("buffer");
 	const { hasBlob } = require_constants();
@@ -731,7 +740,7 @@ var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/receiver.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/receiver.js
 var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Writable } = __require("stream");
 	const PerMessageDeflate = require_permessage_deflate();
@@ -1031,6 +1040,7 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 				data = this.consume(this._payloadLength);
 				if (this._masked && (this._mask[0] | this._mask[1] | this._mask[2] | this._mask[3]) !== 0) unmask(data, this._mask);
 			}
+			this._mask = void 0;
 			if (this._opcode > 7) {
 				this.controlMessage(data, cb);
 				return;
@@ -1193,7 +1203,7 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Receiver;
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/sender.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/sender.js
 var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Duplex } = __require("stream");
 	const { randomFillSync } = __require("crypto");
@@ -1306,12 +1316,13 @@ var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 				target[2] = target[3] = 0;
 				target.writeUIntBE(dataLength, 4, 6);
 			}
-			if (!options.mask) return [target, data];
+			if (!options.mask) return dataLength ? [target, data] : [target];
 			target[1] |= 128;
 			target[offset - 4] = mask[0];
 			target[offset - 3] = mask[1];
 			target[offset - 2] = mask[2];
 			target[offset - 1] = mask[3];
+			if (!dataLength) return [target];
 			if (skipMasking) return [target, data];
 			if (merge) {
 				applyMask(data, mask, target, offset, dataLength);
@@ -1690,7 +1701,7 @@ var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		sender.onerror(err);
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/event-target.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/event-target.js
 var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { kForOnEventAttribute, kListener } = require_constants();
 	const kCode = Symbol("kCode");
@@ -1920,7 +1931,7 @@ var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		else listener.call(thisArg, event);
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/extension.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/extension.js
 var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -2065,12 +2076,13 @@ var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		parse
 	};
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/websocket.js
 var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const https = __require("https");
 	const http = __require("http");
 	const net = __require("net");
+	const querystring = __require("querystring");
 	const tls = __require("tls");
 	const { randomBytes, createHash } = __require("crypto");
 	const { Duplex, Readable } = __require("stream");
@@ -2125,19 +2137,27 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 				this._bufferedAmount = 0;
 				this._isServer = false;
 				this._redirects = 0;
-				if (protocols === void 0) protocols = [];
-				else if (!Array.isArray(protocols)) {
+				if (protocols === void 0) {
+					if (!options || options.protocols === void 0) protocols = [];
+					else if (Array.isArray(options.protocols)) protocols = options.protocols;
+					else protocols = [options.protocols];
+				} else if (!Array.isArray(protocols)) {
 					if (typeof protocols === "object" && protocols !== null) {
 						options = protocols;
-						protocols = [];
+						if (options.protocols === void 0) protocols = [];
+						else if (Array.isArray(options.protocols)) protocols = options.protocols;
+						else protocols = [options.protocols];
 					} else protocols = [protocols];
 				}
-				initAsClient(this, address, protocols, options);
-			} else {
-				this._autoPong = options.autoPong;
-				this._closeTimeout = options.closeTimeout;
-				this._isServer = true;
+				options = initAsClient(this, address, protocols, options);
+			} else this._isServer = true;
+			if (options.autoPong) {
+				this._autoPong = true;
+				this._autoPongComplete = () => autoPongComplete(this);
+				this._pendingAutoPongs = 0;
+				this._maxPendingAutoPongs = options.maxPendingAutoPongs | 0;
 			}
+			this._closeTimeout = options.closeTimeout;
 		}
 		/**
 		* For historical reasons, the custom "nodebuffer" type is used by the default
@@ -2319,12 +2339,12 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 				if (this._closeFrameSent && (this._closeFrameReceived || this._receiver._writableState.errorEmitted)) this._socket.end();
 				return;
 			}
-			this._readyState = WebSocket.CLOSING;
 			this._sender.close(code, data, !this._isServer, (err) => {
 				if (err) return;
 				this._closeFrameSent = true;
 				if (this._closeFrameReceived || this._receiver._writableState.errorEmitted) this._socket.end();
 			});
+			this._readyState = WebSocket.CLOSING;
 			setCloseTimer(this);
 		}
 		/**
@@ -2578,6 +2598,8 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	*     fragments
 	* @param {Number} [options.maxPayload=104857600] The maximum allowed message
 	*     size
+	* @param {Number} [options.maxPendingAutoPongs=60] The maximum number of
+	*     pending automatic pongs
 	* @param {Number} [options.maxRedirects=10] The maximum number of redirects
 	*     allowed
 	* @param {String} [options.origin] Value of the `Origin` or
@@ -2588,6 +2610,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	*     `Sec-WebSocket-Version` header
 	* @param {Boolean} [options.skipUTF8Validation=false] Specifies whether or
 	*     not to skip UTF-8 validation for text and close messages
+	* @return {Object} The resolved options object used for initialization
 	* @private
 	*/
 	function initAsClient(websocket, address, protocols, options) {
@@ -2598,7 +2621,8 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			protocolVersion: protocolVersions[1],
 			maxBufferedChunks: 262144,
 			maxFragments: 16384,
-			maxPayload: 104857600,
+			maxPayload: 0x6400000,
+			maxPendingAutoPongs: 60,
 			skipUTF8Validation: false,
 			perMessageDeflate: true,
 			followRedirects: false,
@@ -2607,14 +2631,13 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			socketPath: void 0,
 			hostname: void 0,
 			protocol: void 0,
+			protocols: void 0,
 			timeout: void 0,
 			method: "GET",
 			host: void 0,
 			path: void 0,
 			port: void 0
 		};
-		websocket._autoPong = opts.autoPong;
-		websocket._closeTimeout = opts.closeTimeout;
 		if (!protocolVersions.includes(opts.protocolVersion)) throw new RangeError(`Unsupported protocol version: ${opts.protocolVersion} (supported versions: ${protocolVersions.join(", ")})`);
 		let parsedUrl;
 		if (address instanceof URL) parsedUrl = address;
@@ -2623,8 +2646,10 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		} catch {
 			throw new SyntaxError(`Invalid URL: ${address}`);
 		}
-		if (parsedUrl.protocol === "http:") parsedUrl.protocol = "ws:";
-		else if (parsedUrl.protocol === "https:") parsedUrl.protocol = "wss:";
+		if (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") {
+			parsedUrl = new URL(parsedUrl);
+			parsedUrl.protocol = parsedUrl.protocol === "http:" ? "ws:" : "wss:";
+		}
 		websocket._url = parsedUrl.href;
 		const isSecure = parsedUrl.protocol === "wss:";
 		const isIpcUrl = parsedUrl.protocol === "ws+unix:";
@@ -2677,11 +2702,16 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			if (opts.protocolVersion < 13) opts.headers["Sec-WebSocket-Origin"] = opts.origin;
 			else opts.headers.Origin = opts.origin;
 		}
-		if (parsedUrl.username || parsedUrl.password) opts.auth = `${parsedUrl.username}:${parsedUrl.password}`;
+		if (parsedUrl.username || parsedUrl.password) opts.auth = `${querystring.unescape(parsedUrl.username)}:${querystring.unescape(parsedUrl.password)}`;
 		if (isIpcUrl) {
-			const parts = opts.path.split(":");
-			opts.socketPath = parts[0];
-			opts.path = parts[1];
+			const i = opts.path.indexOf(":");
+			if (i === -1) {
+				opts.socketPath = opts.path;
+				opts.path = "";
+			} else {
+				opts.socketPath = opts.path.slice(0, i);
+				opts.path = opts.path.slice(i + 1);
+			}
 		}
 		let req;
 		if (opts.followRedirects) {
@@ -2797,6 +2827,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		});
 		if (opts.finishRequest) opts.finishRequest(req, websocket);
 		else req.end();
+		return opts;
 	}
 	/**
 	* Emit the `'error'` and `'close'` events.
@@ -2888,8 +2919,12 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	function receiverOnConclude(code, reason) {
 		const websocket = this[kWebSocket];
 		websocket._closeFrameReceived = true;
-		websocket._closeMessage = reason;
 		websocket._closeCode = code;
+		if (reason.length === 0) websocket._closeMessage = EMPTY_BUFFER;
+		else {
+			websocket._closeMessage = Buffer.allocUnsafeSlow(reason.length);
+			websocket._closeMessage.set(reason);
+		}
 		if (websocket._socket[kWebSocket] === void 0) return;
 		websocket._socket.removeListener("data", socketOnData);
 		process.nextTick(resume, websocket._socket);
@@ -2949,8 +2984,23 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	*/
 	function receiverOnPing(data) {
 		const websocket = this[kWebSocket];
-		if (websocket._autoPong) websocket.pong(data, !this._isServer, NOOP);
+		if (websocket._autoPong && websocket.readyState === WebSocket.OPEN) {
+			if (websocket._maxPendingAutoPongs > 0 && websocket._pendingAutoPongs >= websocket._maxPendingAutoPongs) websocket.terminate();
+			else {
+				websocket._pendingAutoPongs++;
+				websocket.pong(data, !this._isServer, websocket._autoPongComplete);
+			}
+		}
 		websocket.emit("ping", data);
+	}
+	/**
+	* The callback for automatic pong responses.
+	*
+	* @param {WebSocket} websocket The WebSocket instance
+	* @private
+	*/
+	function autoPongComplete(websocket) {
+		websocket._pendingAutoPongs--;
 	}
 	/**
 	* The listener of the `Receiver` `'pong'` event.
@@ -3057,7 +3107,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		}
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/stream.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/stream.js
 var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	require_websocket();
 	const { Duplex } = __require("stream");
@@ -3172,7 +3222,7 @@ var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = createWebSocketStream;
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/subprotocol.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/subprotocol.js
 var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -3210,7 +3260,7 @@ var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = { parse };
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket-server.js
+// node_modules/.pnpm/ws@8.23.0/node_modules/ws/lib/websocket-server.js
 var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const http = __require("http");
@@ -3255,6 +3305,8 @@ var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) 
 		*     fragments
 		* @param {Number} [options.maxPayload=104857600] The maximum allowed message
 		*     size
+		* @param {Number} [options.maxPendingAutoPongs=60] The maximum number of
+		*     pending automatic pongs
 		* @param {Boolean} [options.noServer=false] Enable no server mode
 		* @param {String} [options.path] Accept only connections matching this path
 		* @param {(Boolean|Object)} [options.perMessageDeflate=false] Enable/disable
@@ -3276,7 +3328,8 @@ var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) 
 				autoPong: true,
 				maxBufferedChunks: 262144,
 				maxFragments: 16384,
-				maxPayload: 104857600,
+				maxPayload: 0x6400000,
+				maxPendingAutoPongs: 60,
 				skipUTF8Validation: false,
 				perMessageDeflate: false,
 				handleProtocols: null,
@@ -3816,12 +3869,16 @@ var TargetSessions = class {
 		await Promise.allSettled(current.map((session) => this.cdp.call("Target.detachFromTarget", { sessionId: session.sessionId })));
 	}
 };
+const runAtOnce = (_targetId, task) => task();
+const showEverything = () => "show";
 var CdpCaptureBackend = class {
 	cdp;
 	sessions;
 	getConfig;
 	onStatus;
 	onJpegFrame;
+	runExclusive;
+	judgeFrame;
 	now;
 	setTimer;
 	clearTimer;
@@ -3840,12 +3897,14 @@ var CdpCaptureBackend = class {
 	metrics;
 	offFrame;
 	offDestroyed;
-	constructor({ cdp, sessions, getConfig, onStatus, onJpegFrame, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+	constructor({ cdp, sessions, getConfig, onStatus, onJpegFrame, runExclusive = runAtOnce, judgeFrame = showEverything, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
 		this.cdp = cdp;
 		this.sessions = sessions;
 		this.getConfig = getConfig;
 		this.onStatus = onStatus;
 		this.onJpegFrame = onJpegFrame;
+		this.runExclusive = runExclusive;
+		this.judgeFrame = judgeFrame;
 		this.now = now;
 		this.setTimer = setTimer;
 		this.clearTimer = clearTimer;
@@ -4003,6 +4062,13 @@ var CdpCaptureBackend = class {
 		});
 		if (!params.data) return;
 		const metadata = params.metadata || {};
+		if (Number.isFinite(metadata.deviceWidth) && Number.isFinite(metadata.deviceHeight) && this.judgeFrame(current.targetId, {
+			width: metadata.deviceWidth,
+			height: metadata.deviceHeight
+		}) === "hold") {
+			this.metrics.droppedFrames += 1;
+			return;
+		}
 		const session = this.sessions.get(current.targetId);
 		if (session) {
 			if (Number.isFinite(metadata.visibleViewportWidth)) session.viewportW = metadata.visibleViewportWidth;
@@ -4049,6 +4115,35 @@ var CdpCaptureBackend = class {
 			if (this.current === current) this.#scheduleViewportSync();
 		}, 1e3);
 	}
+	/**
+	* Take one picture of the watched page right now and publish it as a frame. The screencast stays
+	* silent on a page that does not repaint, so after the page changed size without painting (a fit
+	* applied or cleared) the panel would otherwise keep the old picture until the backstop fires.
+	* A no-op when nothing is being watched.
+	*/
+	async refresh() {
+		const current = this.current;
+		if (current) await this.#captureFrame(current);
+	}
+	async #captureFrame(current) {
+		await this.runExclusive(current.targetId, async () => {
+			if (this.current !== current) return;
+			const session = await this.sessions.updateViewport(current.targetId);
+			const result = await this.cdp.call("Page.captureScreenshot", {
+				format: "jpeg",
+				quality: this.getConfig().cdpQuality,
+				captureBeyondViewport: false
+			}, current.sessionId);
+			if (result.data && this.current === current) this.onJpegFrame({
+				targetId: current.targetId,
+				data: result.data,
+				vw: session.viewportW,
+				vh: session.viewportH,
+				ts: this.now(),
+				backstop: true
+			});
+		});
+	}
 	#scheduleBackstop() {
 		this.clearTimer(this.backstopTimer);
 		const interval = this.getConfig().cdpBackstopIntervalMs;
@@ -4056,29 +4151,7 @@ var CdpCaptureBackend = class {
 			const current = this.current;
 			if (!current) return;
 			if (this.now() - current.lastFrameAt >= interval) try {
-				const session = await this.sessions.updateViewport(current.targetId);
-				const maxWidth = this.current?.maxWidth ?? this.getConfig().cdpMaxWidth;
-				const scale = session.viewportW > maxWidth ? maxWidth / session.viewportW : 1;
-				const result = await this.cdp.call("Page.captureScreenshot", {
-					format: "jpeg",
-					quality: this.getConfig().cdpQuality,
-					captureBeyondViewport: false,
-					...session.viewportW && session.viewportH ? { clip: {
-						x: 0,
-						y: 0,
-						width: session.viewportW,
-						height: session.viewportH,
-						scale
-					} } : {}
-				}, current.sessionId);
-				if (result.data) this.onJpegFrame({
-					targetId: current.targetId,
-					data: result.data,
-					vw: session.viewportW,
-					vh: session.viewportH,
-					ts: this.now(),
-					backstop: true
-				});
+				await this.#captureFrame(current);
 			} catch {}
 			this.#scheduleBackstop();
 		}, interval);
@@ -4177,6 +4250,17 @@ var CaptureManager = class {
 			if (this.leases.size === 0) this.stop("no-watchers").catch(() => {});
 		}, this.idleGraceMs);
 		return this.status();
+	}
+	/**
+	* Ask the running backend for a fresh picture when it is watching `targetId`. For a page that
+	* changed size without repainting, which the screencast would not report for seconds. No-op
+	* otherwise; never rejects (a missed refresh costs nothing the next frame would not repair).
+	*/
+	async refresh(targetId) {
+		if (this.targetId !== targetId) return;
+		try {
+			await this.backend?.refresh?.();
+		} catch {}
 	}
 	async updateConfig() {
 		const desired = this.#resolvedBackend();
@@ -4353,6 +4437,17 @@ var CaptureManager = class {
 	}
 };
 // src/worker/snapshot.ts
+/**
+* The calls a snapshot makes, for a page that may carry a "fit to sidebar" override. A fitted
+* page takes its clipped screenshot on the session that holds the fit, because on any other
+* session Chromium's screenshot emulation drops the fit's pixel ratio and can lose a concurrent
+* apply/clear (see ViewportFitRegistry.exclusive); every other call, and every unfitted page,
+* stays on the usual control session.
+*/
+function routeSnapshotSessions(sessions, cdp, holder) {
+	if (holder === void 0) return sessions;
+	return { call: (targetId, method, params, timeoutMs) => method === "Page.captureScreenshot" ? cdp.call(method, params, holder.sessionId, timeoutMs) : sessions.call(targetId, method, params, timeoutMs) };
+}
 /** A single viewport PNG on the existing control session; never starts a watch. */
 async function captureSnapshot(sessions, targetId, maxWidth) {
 	const viewport = (await sessions.call(targetId, "Runtime.evaluate", {
@@ -4375,6 +4470,27 @@ async function captureSnapshot(sessions, targetId, maxWidth) {
 	});
 	if (!image.data) throw new Error("snapshot unavailable");
 	return Buffer.from(image.data, "base64");
+}
+// src/worker/settle.ts
+function createSettler(delayMs, run) {
+	const timers = /* @__PURE__ */ new Map();
+	return {
+		schedule(key) {
+			const previous = timers.get(key);
+			if (previous) clearTimeout(previous);
+			const timer = setTimeout(() => {
+				timers.delete(key);
+				Promise.resolve().then(() => run(key)).catch(() => {});
+			}, delayMs);
+			timer.unref?.();
+			timers.set(key, timer);
+		},
+		cancelAll() {
+			for (const timer of timers.values()) clearTimeout(timer);
+			timers.clear();
+		},
+		pending: () => timers.size
+	};
 }
 // src/worker/mp4-fragments.ts
 const MAX_BOX_BYTES = 67108864;
@@ -5114,6 +5230,28 @@ function clampViewportSize(width, height) {
 	};
 }
 /**
+* Keep an emulated viewport inside a sane range and on whole CSS pixels.
+* Callers validate finiteness first; a non-finite input is clamped to the floor
+* rather than leaking NaN into a CDP command.
+*/
+function clampEmulatedViewport(width, height) {
+	const fit = (value, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : min;
+	return {
+		width: fit(width, 240, MAX_VIEWPORT_WIDTH),
+		height: fit(height, 160, MAX_VIEWPORT_HEIGHT)
+	};
+}
+/**
+* Normalise the emulated device pixel ratio to [1, 3] with two decimals.
+* Anything that is not a finite number (absent, NaN, a string) means "no HiDPI
+* request" and yields 1. A ratio below 1 is raised to 1: the screencast would
+* otherwise be rendered below CSS resolution.
+*/
+function clampDeviceScaleFactor(value) {
+	if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+	return Math.round(Math.min(3, Math.max(1, value)) * 100) / 100;
+}
+/**
 * Apply a drag delta to the current viewport width.
 *
 * The panel's size-sync toggle maps the user's drag on the sidebar edge to a
@@ -5146,6 +5284,437 @@ function computeWindowBounds(viewport, chromeFrame = {
 		windowState: "normal"
 	};
 }
+// src/worker/viewport-fit.ts
+/**
+* Panel "fit to sidebar": per-target viewport emulation owned by the cast worker.
+*
+* Why emulation and not `Browser.setWindowBounds`: Chrome will not shrink a
+* window below roughly 500 px, so a sidebar-narrow viewport can never be reached
+* by resizing the window. `Emulation.setDeviceMetricsOverride` has no such floor
+* and, unlike the window, leaves the user's real browser alone.
+*
+* Lifetime is the whole design. A device-metrics override is scoped to the CDP
+* session that set it and ends the moment that session detaches. The worker is a
+* long-lived process, so it keeps ONE dedicated flat session per fitted target
+* and parks the override on it; `clear` (or the worker/browser going away)
+* detaches the session and the page returns to its normal viewport on its own.
+* Nothing here ever needs a "restore the old size" step.
+*
+* The registry only talks to CDP through the two-method surface below, so the
+* state machine is unit-testable without a browser.
+*/
+/** Evaluated in the page to read a {@link PageViewport}; see {@link parsePageViewport}. */
+const PAGE_VIEWPORT_EXPRESSION = "[innerWidth, innerHeight, devicePixelRatio]";
+/** Turn the value of {@link PAGE_VIEWPORT_EXPRESSION} into a PageViewport, or null when it is not one. */
+function parsePageViewport(value) {
+	if (!Array.isArray(value) || value.length !== 3) return null;
+	const [width, height, deviceScaleFactor] = value;
+	for (const n of [
+		width,
+		height,
+		deviceScaleFactor
+	]) if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return null;
+	return {
+		width,
+		height,
+		deviceScaleFactor
+	};
+}
+/** Does the page look the way the fit says? (innerWidth/innerHeight are whole numbers; the ratio can carry float noise.) */
+function matchesFit(seen, fit) {
+	return Math.abs(seen.width - fit.width) < 1 && Math.abs(seen.height - fit.height) < 1 && Math.abs(seen.deviceScaleFactor - fit.deviceScaleFactor) < .01;
+}
+/** Slack for a fractional browser scale: at 1.25 a 430 px page reports 430.4. A stale picture is hundreds of px off. */
+const PICTURE_TOLERANCE_PX = 4;
+function pictureMatches(size, fit) {
+	return Math.abs(size.width - fit.width) < PICTURE_TOLERANCE_PX && Math.abs(size.height - fit.height) < PICTURE_TOLERANCE_PX;
+}
+/** Raised when the target id does not name an attachable page. The route maps it to 404. */
+var TargetNotFoundError = class extends Error {
+	targetId;
+	constructor(targetId) {
+		super(`target not found: ${targetId}`);
+		this.name = "TargetNotFoundError";
+		this.targetId = targetId;
+	}
+};
+/** A session or target that already went away: the override went with it. */
+const GONE_RE = /session with given id|no target with given id|target (?:closed|not found)/i;
+function errorMessage(error) {
+	return error instanceof Error ? error.message : String(error);
+}
+/** An entry younger than this is never pruned: the target list that proposes it may predate it. */
+const PRUNE_GRACE_MS = 5e3;
+/** The renderer applies a viewport change a few tens of ms after CDP answers; wait that long before checking a repair. */
+const REPAIR_VERIFY_DELAY_MS = 120;
+/** After a repair that did not take, leave that page alone for this long before trying again. */
+const REPAIR_BACKOFF_MS = 3e4;
+/** Frames already in flight when a fit changes still have the old size. */
+const PICTURE_GRACE_MS = 800;
+/** How long stale frames are held back while the fit is re-sent. */
+const PICTURE_HOLD_MAX_MS = 1500;
+var ViewportFitRegistry = class {
+	#cdp;
+	#now;
+	#entries = /* @__PURE__ */ new Map();
+	/** Tail of the per-target operation chain; the panel can fire resizes faster than CDP answers. */
+	#queues = /* @__PURE__ */ new Map();
+	#unsubscribe;
+	#onRepaired;
+	/** `onRepaired` is told when {@link checkPicture} re-sent a page's fit, so the caller can ask for a fresh picture. */
+	constructor(cdp, now = Date.now, onRepaired) {
+		this.#cdp = cdp;
+		this.#now = now;
+		this.#onRepaired = onRepaired;
+		this.#unsubscribe = [cdp.on("Target.detachedFromTarget", (params) => {
+			const { sessionId } = params ?? {};
+			if (typeof sessionId !== "string") return;
+			for (const [targetId, entry] of this.#entries) if (entry.sessionId === sessionId) this.#entries.delete(targetId);
+		}), cdp.on("Target.targetDestroyed", (params) => {
+			const { targetId } = params ?? {};
+			if (typeof targetId === "string") this.#entries.delete(targetId);
+		})];
+	}
+	/** The active fit of a target, or null. The returned object is a copy. */
+	get(targetId) {
+		const entry = this.#entries.get(targetId);
+		return entry === void 0 ? null : {
+			width: entry.width,
+			height: entry.height,
+			deviceScaleFactor: entry.deviceScaleFactor
+		};
+	}
+	/** Target ids that currently carry an override. */
+	fittedTargetIds() {
+		return [...this.#entries.keys()];
+	}
+	/** Emulate `width` x `height` CSS px at `deviceScaleFactor` on a page. Idempotent; re-applying resizes in place. */
+	apply(targetId, width, height, deviceScaleFactor) {
+		return this.#serial(targetId, () => this.#apply(targetId, width, height, deviceScaleFactor));
+	}
+	/** Remove the override. Resolves to whether this registry actually held one. */
+	clear(targetId) {
+		return this.#serial(targetId, () => this.#clear(targetId));
+	}
+	/**
+	* Run `task` on the target's operation queue, so it never overlaps an apply, a clear or another
+	* exclusive task for the same page. It is told which session holds the page's override and the
+	* device scale factor that session emulates (undefined when the page is not fitted).
+	*
+	* Clipped `Page.captureScreenshot` calls belong here (a thumbnail has to be scaled down, so it has
+	* to clip). While one runs, Chromium rewrites the page's device emulation and, when it finishes,
+	* writes back what it saw when it started. Sent on any session but the holder, that write-back
+	* drops the device scale factor, and overlapping an apply or a clear it can lose the new override
+	* or resurrect the cleared one (the page then stays at the fitted size). Sent on the holder
+	* session, one at a time, it leaves the override alone, but the picture then comes out in device
+	* pixels (CSS size x clip scale x scale factor): divide the clip scale by `holder.deviceScaleFactor`
+	* to get a CSS-sized picture.
+	*
+	* It cannot help against a clipped screenshot from another process (the agent's ego_screenshot):
+	* two of those overlapping, on any two sessions, leave the page stuck at a temporary size. Frames
+	* for the panel therefore take unclipped screenshots, which touch nothing.
+	*
+	* The task must not call apply, clear or exclusive for the same target: it would wait on itself.
+	*/
+	exclusive(targetId, task) {
+		return this.#serial(targetId, () => {
+			const entry = this.#entries.get(targetId);
+			return task(entry === void 0 ? void 0 : {
+				sessionId: entry.sessionId,
+				deviceScaleFactor: entry.deviceScaleFactor
+			});
+		});
+	}
+	/**
+	* Put fitted pages back to their fit when something else disturbed them; resolves to the pages it
+	* repaired.
+	*
+	* An override is only as stable as the other CDP sessions on its page. A clipped screenshot from
+	* any other session (the agent's own `ego_screenshot`) rewrites the page's device emulation and,
+	* when it ends, writes back what it saw when it started, which does not include our override:
+	* the fit loses its device scale factor, or goes altogether, while this registry still reports it.
+	* `measure` reads what the page really has right now (null = unknown, leave it alone).
+	*
+	* Chromium ignores a set whose params equal what the session already holds, so the repair sets a
+	* size one pixel off first and the real one right after. If the page still does not match once the
+	* renderer has had time to apply it, something else may be rewriting the page's metrics (a script
+	* redefining innerWidth, a browser zoom): that page is then left alone for a while instead of being
+	* nudged after every call.
+	*/
+	async repair(measure) {
+		const repaired = [];
+		await Promise.allSettled(this.fittedTargetIds().map((targetId) => this.#serial(targetId, async () => {
+			const entry = this.#entries.get(targetId);
+			if (entry === void 0) return;
+			if (entry.repairFailedAt !== void 0 && this.#now() - entry.repairFailedAt < REPAIR_BACKOFF_MS) return;
+			const seen = await measure(targetId).catch(() => null);
+			if (seen === null || matchesFit(seen, entry)) return;
+			try {
+				await this.#forceSet(entry);
+			} catch (error) {
+				if (!GONE_RE.test(errorMessage(error))) throw error;
+				this.#entries.delete(targetId);
+				return;
+			}
+			repaired.push(targetId);
+			await new Promise((resolve) => setTimeout(resolve, REPAIR_VERIFY_DELAY_MS));
+			const after = await measure(targetId).catch(() => null);
+			if (after !== null && !matchesFit(after, entry)) entry.repairFailedAt = this.#now();
+		})));
+		return repaired;
+	}
+	/**
+	* Judge a screencast frame of a fitted page. A tab that was hidden and shown again can come back with
+	* frames of the window's size while the page still reports the fit, so `repair`, which asks the page,
+	* misses it. A frame of another size gets the fit re-sent and is held back (the panel keeps the last
+	* good one) for up to {@link PICTURE_HOLD_MAX_MS}; after that frames show again and the page is left
+	* alone for {@link REPAIR_BACKOFF_MS}, so a failing repair never blanks the panel.
+	*/
+	checkPicture(targetId, size) {
+		const entry = this.#entries.get(targetId);
+		if (entry === void 0) return "show";
+		if (pictureMatches(size, entry)) {
+			entry.driftSince = void 0;
+			entry.driftFailedAt = void 0;
+			return "show";
+		}
+		const now = this.#now();
+		if (now - entry.appliedAt < PICTURE_GRACE_MS) return "show";
+		if (entry.driftFailedAt !== void 0 && now - entry.driftFailedAt < REPAIR_BACKOFF_MS) return "show";
+		if (entry.driftSince === void 0) {
+			entry.driftSince = now;
+			this.#refit(targetId);
+			return "hold";
+		}
+		if (now - entry.driftSince > PICTURE_HOLD_MAX_MS) {
+			entry.driftSince = void 0;
+			entry.driftFailedAt = now;
+			return "show";
+		}
+		return "hold";
+	}
+	/** Clear every override (best effort). Used when nobody is watching any more. */
+	async clearAll() {
+		const ids = this.fittedTargetIds();
+		return (await Promise.allSettled(ids.map((id) => this.clear(id)))).filter((result) => result.status === "fulfilled" && result.value).length;
+	}
+	/**
+	* Forget fits whose page no longer exists. The detach/destroy events are the
+	* primary signal; this is the net underneath them for a browser that does not
+	* deliver them. Entries younger than the grace period are kept.
+	*/
+	prune(liveTargetIds) {
+		const live = new Set(liveTargetIds);
+		const cutoff = this.#now() - PRUNE_GRACE_MS;
+		for (const [targetId, entry] of [...this.#entries]) {
+			if (live.has(targetId) || entry.appliedAt > cutoff) continue;
+			this.#entries.delete(targetId);
+			this.#cdp.call("Target.detachFromTarget", { sessionId: entry.sessionId }).catch(() => void 0);
+		}
+	}
+	/**
+	* Stop listening and forget everything. No CDP traffic: this runs when the
+	* browser connection is already gone, and the sessions died with it.
+	*/
+	dispose() {
+		for (const off of this.#unsubscribe) off();
+		this.#unsubscribe.length = 0;
+		this.#entries.clear();
+		this.#queues.clear();
+	}
+	#serial(targetId, task) {
+		const run = (this.#queues.get(targetId) ?? Promise.resolve()).then(task);
+		const tail = run.then(() => void 0, () => void 0);
+		this.#queues.set(targetId, tail);
+		tail.then(() => {
+			if (this.#queues.get(targetId) === tail) this.#queues.delete(targetId);
+		});
+		return run;
+	}
+	async #apply(targetId, width, height, deviceScaleFactor) {
+		const size = clampEmulatedViewport(width, height);
+		const ratio = clampDeviceScaleFactor(deviceScaleFactor);
+		const params = {
+			width: size.width,
+			height: size.height,
+			deviceScaleFactor: ratio,
+			mobile: false
+		};
+		let sessionId = this.#entries.get(targetId)?.sessionId;
+		if (sessionId !== void 0) try {
+			await this.#cdp.call("Emulation.setDeviceMetricsOverride", params, sessionId);
+		} catch (error) {
+			if (!GONE_RE.test(errorMessage(error))) throw error;
+			this.#entries.delete(targetId);
+			sessionId = void 0;
+		}
+		if (sessionId === void 0) {
+			sessionId = await this.#attach(targetId);
+			try {
+				await this.#cdp.call("Emulation.setDeviceMetricsOverride", params, sessionId);
+			} catch (error) {
+				await this.#cdp.call("Target.detachFromTarget", { sessionId }).catch(() => void 0);
+				throw error;
+			}
+		}
+		const fit = {
+			width: size.width,
+			height: size.height,
+			deviceScaleFactor: ratio
+		};
+		this.#entries.set(targetId, {
+			...fit,
+			sessionId,
+			appliedAt: this.#now()
+		});
+		return fit;
+	}
+	/** Re-send a drifted page's fit on its operation queue, then tell the caller its pictures are due again. */
+	#refit(targetId) {
+		this.#serial(targetId, async () => {
+			const entry = this.#entries.get(targetId);
+			if (entry === void 0) return;
+			try {
+				await this.#forceSet(entry);
+			} catch (error) {
+				if (GONE_RE.test(errorMessage(error))) this.#entries.delete(targetId);
+				return;
+			}
+			try {
+				this.#onRepaired?.(targetId);
+			} catch {}
+		}).catch(() => void 0);
+	}
+	/** Send the entry's override again in a way Chromium cannot dismiss as "unchanged". */
+	async #forceSet(entry) {
+		const params = {
+			width: entry.width,
+			height: entry.height,
+			deviceScaleFactor: entry.deviceScaleFactor,
+			mobile: false
+		};
+		const wider = clampEmulatedViewport(entry.width + 1, entry.height).width;
+		const nudged = wider !== entry.width ? wider : entry.width - 1;
+		await this.#cdp.call("Emulation.setDeviceMetricsOverride", {
+			...params,
+			width: nudged
+		}, entry.sessionId);
+		await this.#cdp.call("Emulation.setDeviceMetricsOverride", params, entry.sessionId);
+	}
+	async #clear(targetId) {
+		const entry = this.#entries.get(targetId);
+		if (entry === void 0) return false;
+		await this.#cdp.call("Emulation.clearDeviceMetricsOverride", {}, entry.sessionId).catch(() => void 0);
+		try {
+			await this.#cdp.call("Target.detachFromTarget", { sessionId: entry.sessionId });
+		} catch (error) {
+			if (!GONE_RE.test(errorMessage(error))) throw error;
+		}
+		this.#entries.delete(targetId);
+		return true;
+	}
+	async #attach(targetId) {
+		let result;
+		try {
+			result = await this.#cdp.call("Target.attachToTarget", {
+				targetId,
+				flatten: true
+			});
+		} catch (error) {
+			if (GONE_RE.test(errorMessage(error))) throw new TargetNotFoundError(targetId);
+			throw error;
+		}
+		if (typeof result.sessionId !== "string" || result.sessionId === "") throw new Error(`CDP did not return a session for ${targetId}`);
+		return result.sessionId;
+	}
+};
+// src/task-spaces-file.ts
+/**
+* Read-only view of the ego-lite runtime's `task-spaces.json`.
+*
+* The CDP target list the worker streams is flat: it says which pages exist,
+* not which task space (the agent's own window and tab group) each page belongs
+* to. The runtime keeps that membership in `task-spaces.json`. This module only
+* ever reads it — it never reconciles, prunes or rewrites the file — so it is
+* safe to call from the worker's push loop and from the host.
+*
+* Imports node builtins only: the worker bundle is self-contained.
+*/
+const OWNERSHIPS = [
+	"agent",
+	"agentDelegatedToUser",
+	"user"
+];
+function asOwnership(value) {
+	return OWNERSHIPS.includes(value) ? value : "agent";
+}
+/** Tolerant parse: unknown shapes and half-written files yield fewer records, never a throw. */
+function parseTaskSpaces(raw) {
+	const spaces = raw && typeof raw === "object" ? raw.spaces : void 0;
+	if (!Array.isArray(spaces)) return [];
+	const records = [];
+	for (const value of spaces) {
+		if (!value || typeof value !== "object") continue;
+		const space = value;
+		if (typeof space.name !== "string" || !Array.isArray(space.targetIds)) continue;
+		const rawId = space.id ?? space.taskId;
+		records.push({
+			id: typeof rawId === "string" || typeof rawId === "number" ? String(rawId) : space.name,
+			name: space.name,
+			ownership: asOwnership(space.ownership),
+			targetIds: space.targetIds.filter((id) => typeof id === "string")
+		});
+	}
+	return records;
+}
+/** One-shot read; `[]` when the file is absent or malformed. */
+async function readTaskSpaces$1(stateDir) {
+	try {
+		return parseTaskSpaces(JSON.parse(await readFile(join(stateDir, "task-spaces.json"), "utf8")));
+	} catch {
+		return [];
+	}
+}
+/**
+* A reader for loops that run every ~500 ms: the file is stat-ed each call but
+* only re-parsed when its mtime or size moved.
+*/
+function createTaskSpaceReader(stateDir) {
+	let stamp = "";
+	let cached = [];
+	return async () => {
+		try {
+			const info = await stat(join(stateDir, "task-spaces.json"));
+			const next = `${info.mtimeMs}:${info.size}`;
+			if (next === stamp) return cached;
+			cached = await readTaskSpaces$1(stateDir);
+			stamp = next;
+		} catch {
+			cached = [];
+			stamp = "";
+		}
+		return cached;
+	};
+}
+/** Attach each page's task space (first record that lists it wins). Pages in no space are left untouched. */
+function tagTargets(targets, records) {
+	const owner = /* @__PURE__ */ new Map();
+	for (const record of records) {
+		const tag = {
+			id: record.id,
+			name: record.name,
+			ownership: record.ownership
+		};
+		for (const targetId of record.targetIds) if (!owner.has(targetId)) owner.set(targetId, tag);
+	}
+	return targets.map((target) => {
+		const tag = owner.get(target.targetId);
+		return tag ? {
+			...target,
+			space: tag
+		} : { ...target };
+	});
+}
 // src/worker/ego-cast-worker.ts
 const SENTINEL = "@@DSH_RESULT@@";
 const HOME = homedir() || process.env.HOME || process.env.USERPROFILE || "/root";
@@ -5154,6 +5723,7 @@ const STATE_HOME = IS_WIN ? process.env.LOCALAPPDATA || join(HOME, "AppData", "L
 const STATE_DIR = process.env.EGO_LINUX_STATE_DIR || join(STATE_HOME, "ego-lite-linux");
 const BROWSER_STATE_FILE = join(STATE_DIR, "browser.json");
 const CAST_STATE_FILE = join(STATE_DIR, "ego-cast.json");
+const readTaskSpaces = createTaskSpaceReader(STATE_DIR);
 let castConfig = {
 	captureBackend: "auto",
 	streamProfile: "balanced",
@@ -5355,13 +5925,16 @@ const manager = new CaptureManager({
 	onStatus: publishStatus,
 	backendFactories: {
 		cdp: ({ onStatus }) => {
-			if (!active) throw new Error("no live browser");
+			const browser = active;
+			if (!browser) throw new Error("no live browser");
 			return new CdpCaptureBackend({
-				cdp: active.cdp,
-				sessions: active.sessions,
+				cdp: browser.cdp,
+				sessions: browser.sessions,
 				getConfig: () => castConfig,
 				onStatus,
-				onJpegFrame: publishJpeg
+				onJpegFrame: publishJpeg,
+				runExclusive: (targetId, task) => browser.viewportFit.exclusive(targetId, () => task()),
+				judgeFrame: (targetId, size) => browser.viewportFit.checkPicture(targetId, size)
 			});
 		},
 		ffmpeg: ({ generation, onStatus }) => {
@@ -5465,6 +6038,8 @@ async function activeTargetId() {
 async function snapshotSpaces() {
 	const targets = await listTargets();
 	const activeId = await activeTargetId();
+	const viewportFit = active?.viewportFit;
+	viewportFit?.prune(targets.map((target) => target.targetId));
 	const spaces = [];
 	for (const target of targets.slice(0, 30)) {
 		const frame = frameCache.get(target.targetId);
@@ -5481,6 +6056,7 @@ async function snapshotSpaces() {
 				human: r.result?.value || null
 			});
 		}).catch(() => {});
+		const fit = viewportFit?.get(target.targetId);
 		spaces.push({
 			targetId: target.targetId,
 			url: target.url,
@@ -5489,11 +6065,12 @@ async function snapshotSpaces() {
 			lastActive: frame?.lastActive || 0,
 			viewportW: frame?.viewportW || session?.viewportW,
 			viewportH: frame?.viewportH || session?.viewportH,
-			humanCheck: cached?.human || null
+			humanCheck: cached?.human || null,
+			...fit ? { fit } : {}
 		});
 	}
 	spaces.sort((a, b) => Number(b.active) - Number(a.active) || b.lastActive - a.lastActive);
-	return spaces;
+	return tagTargets(spaces, await readTaskSpaces());
 }
 async function connectLoop() {
 	while (true) {
@@ -5510,11 +6087,18 @@ async function connectLoop() {
 			});
 			const cdp = new CdpClient(ws);
 			const sessions = new TargetSessions(cdp);
+			const viewportFit = new ViewportFitRegistry(cdp, Date.now, (targetId) => {
+				const live = active;
+				if (!live) return;
+				refreshViewportMetadata(live, targetId);
+				viewportSettler.schedule(targetId);
+			});
 			active = {
 				...browser,
 				ws,
 				cdp,
-				sessions
+				sessions,
+				viewportFit
 			};
 			publishStatus({ browserConnected: true });
 			await manager.browserConnected();
@@ -5532,6 +6116,8 @@ async function connectLoop() {
 				browserConnected: false
 			});
 		} finally {
+			viewportSettler.cancelAll();
+			active?.viewportFit.dispose();
 			active = null;
 			await sleep(2e3);
 		}
@@ -5650,11 +6236,48 @@ async function measureViewport(browser, targetId) {
 */
 const windowSizeCache = /* @__PURE__ */ new Map();
 const windowSizeViewportRefresh = /* @__PURE__ */ new Map();
+/**
+* A "fit to sidebar" override is the panel's view of a page, but it also changes
+* the viewport the agent automates against. A panel that vanished without
+* sending `clear` (closed tab, crashed shell) must not leave the agent browser
+* stuck at sidebar width, so with no panel connection AND no request for this
+* long every fit is cleared. The spaces payload is the source of truth: a
+* panel that returns finds no `fit` and re-applies if it still wants one.
+*/
+const FIT_IDLE_CLEAR_MS = Number(process.env.EGO_CAST_FIT_IDLE_MS) > 0 ? Number(process.env.EGO_CAST_FIT_IDLE_MS) : 3e5;
+let lastConsumerAt = Date.now();
+let fitClearInFlight = false;
+/**
+* After a fit/unfit, make the capture session advertise the new CSS viewport at
+* once: the panel maps its clicks through the frame's vw/vh, so stale metadata
+* would offset input until the next 1 s sync. Only a session that already exists
+* is refreshed — `ensure()` would otherwise attach one just for this. The new
+* `fit` is also pushed to connected panels without waiting for the next tick.
+*/
+async function refreshViewportMetadata(browser, targetId) {
+	if (browser.sessions.get(targetId)) await browser.sessions.updateViewport(targetId).catch(() => {});
+	if (sseClients.size > 0) snapshotSpaces().then((spaces) => broadcast("spaces", spaces)).catch(() => {});
+}
+/** What the page itself reports as its viewport, or null when it cannot be read promptly (busy page, open dialog, gone). */
+const VIEWPORT_MEASURE_TIMEOUT_MS = 1500;
+async function readPageViewport(browser, targetId) {
+	return parsePageViewport((await browser.sessions.call(targetId, "Runtime.evaluate", {
+		expression: PAGE_VIEWPORT_EXPRESSION,
+		returnByValue: true
+	}, VIEWPORT_MEASURE_TIMEOUT_MS)).result?.value);
+}
+const viewportSettler = createSettler(150, async (targetId) => {
+	const browser = active;
+	if (!browser) return;
+	await manager.refresh(targetId);
+	await refreshViewportMetadata(browser, targetId);
+});
 async function main() {
 	stopSiblingWorkers();
 	rmSync(CAST_STATE_FILE, { force: true });
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
+		if (url.pathname !== "/api/viewport/repair") lastConsumerAt = Date.now();
 		try {
 			if (req.method === "GET" && url.pathname === "/api/health") return sendJson(res, 200, {
 				workerOk: true,
@@ -5683,7 +6306,7 @@ async function main() {
 					ok: false,
 					error: "target is no longer available"
 				});
-				const png = await captureSnapshot(browser.sessions, targetId, maxWidth);
+				const png = await browser.viewportFit.exclusive(targetId, (holder) => captureSnapshot(routeSnapshotSessions(browser.sessions, browser.cdp, holder), targetId, maxWidth));
 				res.writeHead(200, {
 					"content-type": "image/png",
 					"content-length": png.length,
@@ -5820,6 +6443,92 @@ async function main() {
 						error: error.message || String(error)
 					});
 				}
+			}
+			if (req.method === "POST" && url.pathname === "/api/viewport") {
+				const body = await readJson(req);
+				const clear = body.clear === true;
+				const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+				if (!clear && !(positive(body.width) && positive(body.height))) return sendJson(res, 400, {
+					ok: false,
+					error: "width and height (or clear) are required"
+				});
+				if (body.targetId !== void 0 && !(typeof body.targetId === "string" && body.targetId !== "")) return sendJson(res, 400, {
+					ok: false,
+					error: "targetId must be a non-empty string"
+				});
+				if (body.deviceScaleFactor !== void 0 && !(typeof body.deviceScaleFactor === "number" && Number.isFinite(body.deviceScaleFactor))) return sendJson(res, 400, {
+					ok: false,
+					error: "deviceScaleFactor must be a finite number"
+				});
+				if (!active) return sendJson(res, 409, {
+					ok: false,
+					code: "browser-disconnected",
+					error: "no live browser"
+				});
+				const browser = active;
+				const targetId = typeof body.targetId === "string" ? body.targetId : await activeTargetId();
+				if (!targetId) return sendJson(res, 409, {
+					ok: false,
+					error: "no active target"
+				});
+				try {
+					const known = (await listTargets()).some((target) => target.targetId === targetId);
+					if (clear) {
+						if (!await browser.viewportFit.clear(targetId) && !known) return sendJson(res, 404, {
+							ok: false,
+							error: "target not found"
+						});
+						refreshViewportMetadata(browser, targetId);
+						viewportSettler.schedule(targetId);
+						return sendJson(res, 200, {
+							ok: true,
+							fit: false
+						});
+					}
+					if (!known) return sendJson(res, 404, {
+						ok: false,
+						error: "target not found"
+					});
+					const fit = await browser.viewportFit.apply(targetId, body.width, body.height, body.deviceScaleFactor);
+					await refreshViewportMetadata(browser, targetId);
+					viewportSettler.schedule(targetId);
+					return sendJson(res, 200, {
+						ok: true,
+						fit: true,
+						viewport: {
+							width: fit.width,
+							height: fit.height
+						},
+						deviceScaleFactor: fit.deviceScaleFactor
+					});
+				} catch (error) {
+					if (error instanceof TargetNotFoundError) return sendJson(res, 404, {
+						ok: false,
+						error: "target not found"
+					});
+					return sendJson(res, 502, {
+						ok: false,
+						error: error.message || String(error)
+					});
+				}
+			}
+			if (req.method === "POST" && url.pathname === "/api/viewport/repair") {
+				const browser = active;
+				if (!browser) return sendJson(res, 200, {
+					ok: true,
+					fits: 0,
+					repaired: []
+				});
+				const repaired = await browser.viewportFit.repair((targetId) => readPageViewport(browser, targetId));
+				for (const targetId of repaired) {
+					refreshViewportMetadata(browser, targetId);
+					viewportSettler.schedule(targetId);
+				}
+				return sendJson(res, 200, {
+					ok: true,
+					fits: browser.viewportFit.fittedTargetIds().length,
+					repaired
+				});
 			}
 			if (req.method === "GET" && url.pathname === "/api/watch/status") return sendJson(res, 200, {
 				ok: true,
@@ -6054,6 +6763,13 @@ async function main() {
 		pid: process.pid
 	}, null, 2));
 	const metadataTimer = setInterval(() => {
+		if (sseClients.size > 0) lastConsumerAt = Date.now();
+		else if (active && !fitClearInFlight && Date.now() - lastConsumerAt > FIT_IDLE_CLEAR_MS && active.viewportFit.fittedTargetIds().length > 0) {
+			fitClearInFlight = true;
+			active.viewportFit.clearAll().catch(() => {}).finally(() => {
+				fitClearInFlight = false;
+			});
+		}
 		if (!active || sseClients.size === 0) return;
 		snapshotSpaces().then((spaces) => broadcast("spaces", spaces)).catch(() => {});
 	}, 1e3);

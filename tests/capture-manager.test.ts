@@ -122,4 +122,48 @@ describe("CaptureManager", () => {
     expect(manager.status().message).not.toBe("late");
     await manager.dispose();
   });
+
+  describe("refresh", () => {
+    const watching = async (refresh?: () => Promise<void>) => {
+      const refreshed: string[] = [];
+      const factory = () => ({
+        start: async () => {},
+        stop: async () => {},
+        ...(refresh ? { refresh: async () => { refreshed.push("refresh"); await refresh(); } } : {}),
+      });
+      const manager = new CaptureManager({ backendFactories: { cdp: factory }, getConfig: () => ({ captureBackend: "cdp" }), onStatus: () => {}, leaseTtlMs: 60000 });
+      await manager.startWatch({ clientId: "one", targetId: "a" });
+      return { manager, refreshed };
+    };
+
+    it("asks the running backend for a fresh picture when it is watching that page", async () => {
+      const { manager, refreshed } = await watching(async () => {});
+      await manager.refresh("a");
+      expect(refreshed).toEqual(["refresh"]);
+      await manager.dispose();
+    });
+
+    it("leaves a backend that is watching another page alone", async () => {
+      const { manager, refreshed } = await watching(async () => {});
+      await manager.refresh("b");
+      expect(refreshed).toEqual([]);
+      await manager.dispose();
+    });
+
+    it("does nothing when nothing is being watched, or the backend cannot refresh (ffmpeg)", async () => {
+      const idle = new CaptureManager({ backendFactories: {}, getConfig: () => ({ captureBackend: "cdp" }), onStatus: () => {}, leaseTtlMs: 60000 });
+      await expect(idle.refresh("a")).resolves.toBeUndefined();
+      await idle.dispose();
+      const { manager } = await watching();
+      await expect(manager.refresh("a")).resolves.toBeUndefined();
+      await manager.dispose();
+    });
+
+    it("never rejects: a missed picture is repaired by the next frame", async () => {
+      const { manager, refreshed } = await watching(async () => { throw new Error("target closed"); });
+      await expect(manager.refresh("a")).resolves.toBeUndefined();
+      expect(refreshed).toEqual(["refresh"]);
+      await manager.dispose();
+    });
+  });
 });

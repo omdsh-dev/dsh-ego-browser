@@ -5,7 +5,7 @@ import { constants, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { execFile as execFile$1, execFileSync, spawn } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 // \0rolldown/runtime.js
 var __create = Object.create;
@@ -30,7 +30,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 	enumerable: true
 }) : target, mod));
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/constants.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/constants.js
 var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const BINARY_TYPES = [
 		"nodebuffer",
@@ -52,7 +52,7 @@ var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		NOOP: () => {}
 	};
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/buffer-util.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/buffer-util.js
 var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { EMPTY_BUFFER } = require_constants();
 	const FastBuffer = Buffer[Symbol.species];
@@ -151,7 +151,7 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/limiter.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/limiter.js
 var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const kDone = Symbol("kDone");
 	const kRun = Symbol("kRun");
@@ -201,7 +201,7 @@ var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Limiter;
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/permessage-deflate.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/permessage-deflate.js
 var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const zlib = __require("zlib");
 	const bufferUtil = require_buffer_util();
@@ -536,7 +536,7 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 		this[kCallback](err);
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/validation.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/validation.js
 var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { isUtf8 } = __require("buffer");
 	const { hasBlob } = require_constants();
@@ -731,7 +731,7 @@ var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/receiver.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/receiver.js
 var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Writable } = __require("stream");
 	const PerMessageDeflate = require_permessage_deflate();
@@ -1193,7 +1193,7 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Receiver;
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/sender.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/sender.js
 var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Duplex } = __require("stream");
 	const { randomFillSync } = __require("crypto");
@@ -1690,7 +1690,7 @@ var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		sender.onerror(err);
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/event-target.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/event-target.js
 var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { kForOnEventAttribute, kListener } = require_constants();
 	const kCode = Symbol("kCode");
@@ -1920,7 +1920,7 @@ var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		else listener.call(thisArg, event);
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/extension.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/extension.js
 var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -2065,7 +2065,7 @@ var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		parse
 	};
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket.js
 var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const https = __require("https");
@@ -3057,7 +3057,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		}
 	}
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/stream.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/stream.js
 var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	require_websocket();
 	const { Duplex } = __require("stream");
@@ -3172,7 +3172,7 @@ var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = createWebSocketStream;
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/subprotocol.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/subprotocol.js
 var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -3210,7 +3210,7 @@ var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = { parse };
 }));
-// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket-server.js
+// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket-server.js
 var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const http = __require("http");
@@ -5146,6 +5146,133 @@ function computeWindowBounds(viewport, chromeFrame = {
 		windowState: "normal"
 	};
 }
+// src/worker/browser-endpoint.ts
+/**
+* Read-only discovery of the agent browser's DevTools endpoint, shared by the
+* cast worker and the host so both answer "is a browser alive?" the same way
+* (#123). Importing this module performs no I/O.
+*
+* browser.json, written by the vendored runtime, stays the primary record, but
+* it cannot be the only one: the runtime's stopBrowser() removes it even when
+* the browser survived the stop, and a crash between launching Chrome and
+* writing the file leaves the same hole. The worker then never attached and
+* the watch panel stayed blank while Chrome ran. Chrome itself publishes
+* `<profile>/DevToolsActivePort` for its DevTools endpoint; that is the
+* fallback.
+*
+* Everything here only reads. No pid is derived and browser.json is never
+* written: `ego-browser --stop` kills the pid that file names, so a guessed one
+* could take down an unrelated process.
+*/
+/**
+* The runtime's browser profile, mirroring runtime/ego-linux/src/paths.mjs
+* (PROFILE_DIR). EGO_LINUX_PROFILE may point anywhere, so it always wins over
+* the default location.
+*/
+function resolveEgoProfileDir(env = process.env, platform = process.platform, home = homedir()) {
+	if (env.EGO_LINUX_PROFILE) return env.EGO_LINUX_PROFILE;
+	const dataHome = platform === "win32" ? env.LOCALAPPDATA || join(home, "AppData", "Local") : env.XDG_DATA_HOME || join(home, ".local", "share");
+	return join(dataHome, "ego-lite-linux", "profile");
+}
+/**
+* Parse Chrome's DevToolsActivePort: line 1 is the TCP port, line 2 the
+* browser target path. A file without a well-formed line 2 is rejected rather
+* than half-trusted, because that path is what proves a listener on the port is
+* this profile's browser and not whatever took the port over.
+*/
+function parseDevToolsActivePortFile(text) {
+	if (typeof text !== "string") return null;
+	const [portLine = "", pathLine = ""] = text.split(/\r?\n/, 2).map((line) => line.trim());
+	if (!/^\d{1,5}$/.test(portLine)) return null;
+	const port = Number(portLine);
+	if (port < 1 || port > 65535) return null;
+	if (!/^\/devtools\/browser\/[\w-]+$/.test(pathLine)) return null;
+	return {
+		port,
+		browserPath: pathLine,
+		wsUrl: `ws://127.0.0.1:${port}${pathLine}`
+	};
+}
+/**
+* Ask a DevTools endpoint for its browser WebSocket URL: the same short
+* /json/version probe the runtime trusts (chrome.mjs probe()).
+*/
+async function probeDevToolsEndpoint(port, timeoutMs = 1500) {
+	try {
+		const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
+		if (!response.ok) return null;
+		const wsUrl = (await response.json())?.webSocketDebuggerUrl;
+		return typeof wsUrl === "string" && wsUrl !== "" ? wsUrl : null;
+	} catch {
+		return null;
+	}
+}
+function urlPath(value) {
+	try {
+		return new URL(value).pathname;
+	} catch {
+		return null;
+	}
+}
+/**
+* Find a live browser through `<profileDir>/DevToolsActivePort`. The file
+* outlives a crashed browser, so it is only believed when its port answers
+* /json/version AND names the browser id the file recorded; otherwise a stale
+* file, or a port since reused by another Chrome, would attach the panel to the
+* wrong browser.
+*/
+async function discoverDevToolsActivePort(profileDir, timeoutMs = 1500) {
+	let entry;
+	try {
+		entry = parseDevToolsActivePortFile(await readFile(join(profileDir, "DevToolsActivePort"), "utf8"));
+	} catch {
+		return null;
+	}
+	if (!entry) return null;
+	const live = await probeDevToolsEndpoint(entry.port, timeoutMs);
+	if (!live || urlPath(live) !== entry.browserPath) return null;
+	return {
+		wsUrl: entry.wsUrl,
+		port: entry.port
+	};
+}
+/** The DevTools port browser.json records, if it records one. */
+async function readStatePort(stateFile) {
+	try {
+		const port = JSON.parse(await readFile(stateFile, "utf8"))?.port;
+		return typeof port === "number" && Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
+	} catch {
+		return null;
+	}
+}
+/**
+* The worker's discovery order: an explicit EGO_LINUX_CDP_URL, then
+* browser.json when its port answers, then DevToolsActivePort. The fallback
+* only runs when the state file is absent, unparseable or names a dead port,
+* so a valid browser.json keeps precedence.
+*/
+async function resolveBrowserEndpoint(options) {
+	const env = options.env ?? process.env;
+	if (env.EGO_LINUX_CDP_URL) return {
+		wsUrl: env.EGO_LINUX_CDP_URL,
+		port: null,
+		source: "env"
+	};
+	const port = await readStatePort(options.stateFile);
+	if (port !== null) {
+		const wsUrl = await probeDevToolsEndpoint(port, options.timeoutMs);
+		if (wsUrl) return {
+			wsUrl,
+			port,
+			source: "state-file"
+		};
+	}
+	const found = await discoverDevToolsActivePort(options.profileDir ?? resolveEgoProfileDir(env), options.timeoutMs);
+	return found ? {
+		...found,
+		source: "devtools-active-port"
+	} : null;
+}
 // src/worker/ego-cast-worker.ts
 const SENTINEL = "@@DSH_RESULT@@";
 const HOME = homedir() || process.env.HOME || process.env.USERPROFILE || "/root";
@@ -5153,6 +5280,7 @@ const IS_WIN = platform() === "win32";
 const STATE_HOME = IS_WIN ? process.env.LOCALAPPDATA || join(HOME, "AppData", "Local") : process.env.XDG_STATE_HOME || join(HOME, ".local", "state");
 const STATE_DIR = process.env.EGO_LINUX_STATE_DIR || join(STATE_HOME, "ego-lite-linux");
 const BROWSER_STATE_FILE = join(STATE_DIR, "browser.json");
+const PROFILE_DIR = resolveEgoProfileDir();
 const CAST_STATE_FILE = join(STATE_DIR, "ego-cast.json");
 let castConfig = {
 	captureBackend: "auto",
@@ -5382,30 +5510,18 @@ const manager = new CaptureManager({
 setInterval(() => {
 	if (sseClients.size > 0) manager.touchAll();
 }, 3e4).unref?.();
-async function readBrowserState() {
-	try {
-		return JSON.parse(await import("node:fs/promises").then((fs) => fs.readFile(BROWSER_STATE_FILE, "utf8")));
-	} catch {
-		return null;
-	}
-}
+/**
+* EGO_LINUX_CDP_URL, then browser.json, then the profile's DevToolsActivePort.
+* browser.json alone is not a reliable record: it can be gone while Chrome
+* lives, which left `active` null and the panel blank forever (#123). The
+* fallback is read-only: the worker never writes browser.json and never
+* invents a pid for it, since `--stop` kills whatever pid that file names.
+*/
 async function resolveBrowser() {
-	if (process.env.EGO_LINUX_CDP_URL) return {
-		wsUrl: process.env.EGO_LINUX_CDP_URL,
-		port: null
-	};
-	const state = await readBrowserState();
-	if (!state?.port) return null;
-	try {
-		const response = await fetch(`http://127.0.0.1:${state.port}/json/version`, { signal: AbortSignal.timeout(1500) });
-		const wsUrl = response.ok ? (await response.json()).webSocketDebuggerUrl : null;
-		return wsUrl ? {
-			port: state.port ?? null,
-			wsUrl
-		} : null;
-	} catch {
-		return null;
-	}
+	return resolveBrowserEndpoint({
+		stateFile: BROWSER_STATE_FILE,
+		profileDir: PROFILE_DIR
+	});
 }
 async function listTargets() {
 	if (!active) return [];
@@ -5659,6 +5775,7 @@ async function main() {
 			if (req.method === "GET" && url.pathname === "/api/health") return sendJson(res, 200, {
 				workerOk: true,
 				browserConnected: !!active,
+				browserStateSource: active?.source ?? null,
 				capture: manager.status()
 			});
 			if (req.method === "GET" && url.pathname === "/api/spaces") return sendJson(res, 200, {

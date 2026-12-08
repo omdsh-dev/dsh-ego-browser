@@ -1431,6 +1431,20 @@ export async function browserStatus() {
   return wsUrl ? { running: true, ...state, wsUrl } : { running: false, ...state };
 }
 
+/**
+ * The one line `--stop` prints for a result. `stopped` is stopBrowser()'s
+ * return; `stillRunning` must be browserStatus().running taken after the call,
+ * so a browser that survived the graceful close and the SIGTERM is reported
+ * instead of a lock that was never cleared (#125).
+ */
+export function stopMessage(stopped, stillRunning) {
+  if (stopped) return "backing browser stopped; the next run launches a fresh one";
+  if (stillRunning) {
+    return "the backing browser did not exit; its state file is kept so the next --stop can find it";
+  }
+  return "no backing browser was running; profile lock cleared";
+}
+
 /** Internal seams for unit tests (not part of the runtime API). */
 export const __test = {
   displayUsable,

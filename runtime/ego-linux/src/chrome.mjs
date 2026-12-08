@@ -58,7 +58,8 @@ function installPathCandidates() {
 const PORT_FILE = "DevToolsActivePort";
 
 // Shared by the launch args and the orphan reaper that reads them back out of
-// /proc — if the two spellings drifted, the reaper would match nothing.
+// /proc (or the macOS process listing) — if the two spellings drifted, the
+// reaper would match nothing.
 const PROFILE_FLAG = "--user-data-dir=";
 
 /** Window class shared with the desktop entry's StartupWMClass. */
@@ -258,9 +259,9 @@ async function probe(port) {
   }
 }
 
-async function readBrowserState() {
+async function readBrowserState(file = BROWSER_STATE_FILE) {
   try {
-    return JSON.parse(await readFile(BROWSER_STATE_FILE, "utf8"));
+    return JSON.parse(await readFile(file, "utf8"));
   } catch {
     return null;
   }
@@ -400,8 +401,180 @@ export async function clearStaleCrashMark(profileDir) {
   }
 }
 
-/** Whether a pid is a browser running against our own profile directory. */
-async function ownsOurProfile(pid, profileDir) {
+// ── macOS process table ─────────────────────────────────────────────────────
+// Every /proc read in this file comes back empty on macOS, which has no procfs:
+// ownsOurProfile() was always false, the orphan reaper never saw a process, and
+// clearProfileLock() deleted a live browser's lock instead of stopping it —
+// after which nothing named that browser any more, and every launch added
+// another one on the same profile (#125). On darwin the command lines come from
+// a process listing instead.
+
+// Absolute paths, so whatever comes first on PATH cannot change the output
+// format. ps is the fallback for a system where pgrep is missing or fails.
+const DARWIN_PROCESS_LISTINGS = [
+  ["/usr/bin/pgrep", ["-lf", "."]],
+  ["/bin/ps", ["-axww", "-o", "pid=,command="]],
+];
+
+// A listing takes milliseconds. The bound is there because a sweep that hangs
+// turns "the launch failed" into "the launch never returns", which is worse.
+const LISTING_TIMEOUT_MS = 3000;
+
+// How long a signalled browser gets to exit before it counts as a survivor.
+const TERM_GRACE_MS = 3000;
+const KILL_GRACE_MS = 2000;
+
+/**
+ * Run a listing command and return its stdout, or null when it produced no
+ * complete answer (missing binary, non-zero exit, timeout).
+ */
+function captureOutput(file, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let child = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child?.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+      finish(null);
+    }, timeoutMs);
+    try {
+      // COLUMNS is the documented lever for these tools' truncation: pgrep
+      // (and ps without ww) cut long lines to the terminal width, which would
+      // hide --user-data-dir= on a Chrome with a long argument list.
+      child = spawn(file, args, {
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, COLUMNS: "4096" },
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    let out = "";
+    // Decoded as a stream, so a non-ASCII path split across two chunks survives.
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+    });
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code === 0 ? out : null));
+  });
+}
+
+/** `<pid> <command line>` rows — the shape both listings print. */
+function parseProcessListing(stdout) {
+  const processes = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (match) processes.push({ pid: Number(match[1]), command: match[2] });
+  }
+  return processes;
+}
+
+/**
+ * Read the macOS process table as `{ pid, command }` rows.
+ *
+ * @returns {Promise<Array<{ pid: number, command: string }> | null>} null when
+ *   no listing produced any rows, so a caller can tell "nobody holds the
+ *   profile" apart from "could not look".
+ */
+async function listDarwinProcesses(host) {
+  for (const [file, args] of DARWIN_PROCESS_LISTINGS) {
+    const stdout = await host.capture(file, args, LISTING_TIMEOUT_MS);
+    const processes = stdout === null ? [] : parseProcessListing(stdout);
+    if (processes.length > 0) return processes;
+  }
+  return null;
+}
+
+/** Renderers and helpers inherit --user-data-dir but carry --type=. */
+function isChildProcess(command) {
+  return /\s--type=/.test(command);
+}
+
+/**
+ * Does a listed command line carry `flag` as one whole argument?
+ *
+ * A listing joins argv with spaces, so the boundaries are gone: the flag must
+ * start after a space and end where the line does or the next flag (" -")
+ * begins — launch() never puts anything else after its flags. Without the end
+ * check, `--user-data-dir=/p` would also claim `/p-2` and `/p backup`.
+ */
+function hasFlag(command, flag) {
+  const needle = ` ${flag}`;
+  for (let at = command.indexOf(needle); at !== -1; at = command.indexOf(needle, at + 1)) {
+    const end = at + needle.length;
+    if (end === command.length || command.startsWith(" -", end)) return true;
+  }
+  return false;
+}
+
+/** The value of one whole `flag` argument in a listed command line, or null. */
+function flagValue(command, flag) {
+  const needle = ` ${flag}`;
+  const at = command.indexOf(needle);
+  if (at === -1) return null;
+  const rest = command.slice(at + needle.length);
+  const end = rest.indexOf(" -");
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+/** Is this listed command line the browser process (not a helper) of `profileDir`? */
+function isProfileOwner(command, profileDir) {
+  return !isChildProcess(command) && hasFlag(command, `${PROFILE_FLAG}${profileDir}`);
+}
+
+/**
+ * Pids of the browsers running against `profileDir` on macOS — never our own —
+ * or null when the process table could not be read.
+ */
+async function findProfileOwners(profileDir, host) {
+  const processes = await listDarwinProcesses(host);
+  if (!processes) return null;
+  return processes
+    .filter(({ pid, command }) => pid !== process.pid && isProfileOwner(command, profileDir))
+    .map(({ pid }) => pid);
+}
+
+/**
+ * What the profile-owner sweeps need from the machine. The unit tests pass
+ * their own, so the macOS paths run against a staged process table on any host
+ * and nothing real is ever signalled.
+ */
+const HOST = {
+  platform: process.platform,
+  capture: captureOutput,
+  kill: (pid, signal) => process.kill(pid, signal),
+  readlink: (path) => readlink(path),
+  // A pid we can no longer signal is not ours any more — the same test
+  // waitForProcessExit() applies.
+  isAlive: (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/**
+ * Whether a pid is a browser running against our own profile directory.
+ * macOS has no procfs, so there the answer comes from the process listing.
+ */
+async function ownsOurProfile(pid, profileDir, host = HOST) {
+  if (host.platform === "darwin") {
+    return Boolean((await findProfileOwners(profileDir, host))?.includes(pid));
+  }
   try {
     const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8");
     return cmdline.includes(profileDir);
@@ -428,7 +601,35 @@ async function ownsOurProfile(pid, profileDir) {
  *
  * @returns {Promise<number>} How many orphans were signalled.
  */
-export async function reapOrphanedBrowsers() {
+export async function reapOrphanedBrowsers(host = HOST) {
+  if (host.platform === "darwin") {
+    // No procfs to walk: the same command lines come from the process listing
+    // (see the macOS process-table helpers above). The bounds are the same as
+    // on Linux — our window class, no --type= children, not our own profile.
+    const processes = await listDarwinProcesses(host);
+    if (!processes) return 0; // the table could not be read; nothing safe to reap
+
+    let reaped = 0;
+    await Promise.all(
+      processes.map(async ({ pid, command }) => {
+        if (pid === process.pid) return; // never signal ourselves
+        if (isChildProcess(command)) return;
+        if (!hasFlag(command, `--class=${WM_CLASS}`)) return;
+        const profileDir = flagValue(command, PROFILE_FLAG);
+        if (!profileDir || profileDir === PROFILE_DIR) return;
+        if (!(await definitelyGone(profileDir))) return;
+
+        try {
+          host.kill(pid, "SIGTERM");
+          reaped += 1;
+        } catch {
+          // already gone, or not ours to signal
+        }
+      }),
+    );
+    return reaped;
+  }
+
   let entries;
   try {
     entries = await readdir("/proc");
@@ -550,9 +751,88 @@ async function killWindowsProfileOwners(profileDir) {
   return pids.length;
 }
 
+/**
+ * SIGTERM `pids`, wait, SIGKILL the survivors, wait, and report who is left.
+ *
+ * Chrome takes a moment to die after SIGTERM; only the wait makes "survived"
+ * mean anything. A process that outlives SIGKILL is stuck in an
+ * uninterruptible wait (or is not ours to kill): the caller must not then
+ * clear the lock, or it would repeat the exact bug this sweep prevents (#125).
+ */
+async function terminateProfileOwners(pids, host) {
+  if (pids.length === 0) return []; // the common case — nothing to wait for
+  for (const pid of pids) {
+    try {
+      host.kill(pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+  }
+  await host.sleep(TERM_GRACE_MS);
+  const survivors = pids.filter((pid) => host.isAlive(pid));
+  if (survivors.length === 0) return [];
+  for (const pid of survivors) {
+    try {
+      host.kill(pid, "SIGKILL");
+    } catch {
+      // raced away under the grace period
+    }
+  }
+  await host.sleep(KILL_GRACE_MS);
+  return survivors.filter((pid) => host.isAlive(pid));
+}
+
+/**
+ * Clear the profile lock on macOS, where the owner can only be found by its
+ * command line.
+ *
+ * The pid the SingletonLock symlink names is only a hint: after the crash in
+ * issue #125 several Chrome main processes held the same profile at once, and
+ * the symlink named at most one of them. The process listing is the source of
+ * truth — every exact owner is signalled before the lock files are touched,
+ * and a browser that outlives SIGKILL keeps its lock, because deleting it
+ * would strand the browser forever after, which is how #125 happened in the
+ * first place. The symlink pid only gates removal when the table cannot be
+ * read: a lock naming a dead pid is stale and safe to clear, one naming a
+ * live pid must stay, and a pid is never signalled without an exact command
+ * line match.
+ */
+async function clearDarwinProfileLock(profileDir, host) {
+  const lock = join(profileDir, "SingletonLock");
+  let lockPid = null;
+  try {
+    const target = await host.readlink(lock);
+    const pid = Number(target.slice(target.lastIndexOf("-") + 1));
+    if (Number.isFinite(pid) && pid > 0) lockPid = pid;
+  } catch {
+    // no lock at all
+  }
+
+  const owners = await findProfileOwners(profileDir, host);
+  if (owners === null) {
+    // The process table could not be read. Without it there is nothing to
+    // signal safely, and removing the lock could strand a browser that still
+    // holds it — so only a lock whose named pid is already dead may go.
+    return lockPid !== null && !(await host.isAlive(lockPid)) ? removeSingletonFiles(profileDir) : false;
+  }
+  if ((await terminateProfileOwners(owners, host)).length > 0) return false;
+
+  return removeSingletonFiles(profileDir);
+}
+
+/** Delete the Singleton* files; true when that is done. */
+async function removeSingletonFiles(profileDir) {
+  await Promise.all(
+    ["SingletonLock", "SingletonSocket", "SingletonCookie"].map((name) =>
+      rm(join(profileDir, name), { force: true }),
+    ),
+  );
+  return true;
+}
+
 /** @internal exported for the Windows lock test. */
-export async function clearProfileLock(profileDir) {
-  if (process.platform === "win32") {
+export async function clearProfileLock(profileDir, host = HOST) {
+  if (host.platform === "win32") {
     const killed = await killWindowsProfileOwners(profileDir);
     await Promise.all(
       ["lockfile", "SingletonLock", "SingletonSocket", "SingletonCookie"].map((name) =>
@@ -560,6 +840,9 @@ export async function clearProfileLock(profileDir) {
       ),
     );
     return killed > 0;
+  }
+  if (host.platform === "darwin") {
+    return clearDarwinProfileLock(profileDir, host);
   }
   const lock = join(profileDir, "SingletonLock");
   let target;
@@ -1058,37 +1341,41 @@ async function closeBrowserGracefully(port, timeoutMs = 5000) {
 }
 
 /** Wait for a pid to disappear — a browser still exiting still holds the profile lock. */
-async function waitForProcessExit(pid, timeoutMs = 5000) {
+async function waitForProcessExit(pid, timeoutMs = 5000, host = HOST) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return true;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!host.isAlive(pid)) return true;
+    await host.sleep(100);
   }
   return false;
 }
 
 /** Terminate the backing browser and forget it. */
-export async function stopBrowser() {
-  const state = await readBrowserState();
+export async function stopBrowser({
+  stateFile = BROWSER_STATE_FILE,
+  profileDir = PROFILE_DIR,
+  host = HOST,
+  termWaitMs = 5000,
+} = {}) {
+  const state = await readBrowserState(stateFile);
   let stopped = false;
 
   if (state?.port) stopped = await closeBrowserGracefully(state.port);
   // Answering the request is not the same as acting on it. A browser that
   // stayed up has to be signalled anyway — otherwise --stop removes the state
   // file that is the only handle on it and leaves it running, unreachable.
-  if (stopped && state?.pid && !(await waitForProcessExit(state.pid))) stopped = false;
+  if (stopped && state?.pid && !(await waitForProcessExit(state.pid, termWaitMs, host))) stopped = false;
 
   // The blunt instrument, only when the browser did not take the polite request.
   if (!stopped && state?.pid) {
     try {
-      process.kill(state.pid, "SIGTERM");
-      stopped = true;
-    } catch {
-      // already gone
+      host.kill(state.pid, "SIGTERM");
+      // The signal is not proof of exit: only a confirmed exit may forget the
+      // browser, or the state file that names a survivor gets deleted and the
+      // orphan is unreachable from then on (#123, #125).
+      stopped = await waitForProcessExit(state.pid, termWaitMs, host);
+    } catch (error) {
+      stopped = error?.code === "ESRCH"; // already gone; any other error means still alive
     }
   }
 
@@ -1096,21 +1383,26 @@ export async function stopBrowser() {
   // browser is gone; a user display (reused, not launched by us) stays up.
   if (state?.xvfb?.pid) {
     try {
-      process.kill(state.xvfb.pid, "SIGTERM");
+      host.kill(state.xvfb.pid, "SIGTERM");
     } catch {
       // already gone
     }
   }
 
-  await rm(BROWSER_STATE_FILE, { force: true });
-  // A SIGTERMed Chrome does not always release its profile lock, which would
-  // block the next launch. After a graceful close there is nothing left to
-  // clear, and this is a no-op.
-  await clearProfileLock(PROFILE_DIR);
+  // Only a confirmed stop may forget the browser. A browser that survived the
+  // polite close and the SIGTERM keeps its state file — that file is the only
+  // handle left on it — and its profile stays untouched while it lives.
+  if (stopped || !state?.pid) {
+    await rm(stateFile, { force: true });
+    // A SIGTERMed Chrome does not always release its profile lock, which would
+    // block the next launch. After a graceful close there is nothing left to
+    // clear, and this is a no-op.
+    await clearProfileLock(profileDir, host);
+  }
   // A stopped browser must not resurrect its tabs on the next cold start
   // (issue #67): only touch the restore files when nothing is running, so a
   // --stop that failed to terminate the browser never edits its live profile.
-  if (stopped || !state) await clearSessionRestore(PROFILE_DIR);
+  if (stopped || !state) await clearSessionRestore(profileDir);
   return stopped;
 }
 
@@ -1140,5 +1432,14 @@ export async function browserStatus() {
 }
 
 /** Internal seams for unit tests (not part of the runtime API). */
-export const __test = { displayUsable, pickFreeDisplayNumber, installPathCandidates };
+export const __test = {
+  displayUsable,
+  pickFreeDisplayNumber,
+  installPathCandidates,
+  PROFILE_DIR,
+  ownsOurProfile,
+  clearProfileLock,
+  reapOrphanedBrowsers,
+  stopBrowser,
+};
 

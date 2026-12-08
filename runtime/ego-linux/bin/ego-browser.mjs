@@ -14,7 +14,7 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { browserStatus, stopBrowser } from "../src/chrome.mjs";
+import { browserStatus, stopBrowser, stopMessage } from "../src/chrome.mjs";
 import { installDesktopEntry } from "../src/desktop.mjs";
 import {
   CHROME_CONFIG_CANDIDATES,
@@ -508,11 +508,10 @@ async function main() {
   }
   if (argv[0] === "--stop") {
     const stopped = await stopBrowser();
-    process.stdout.write(
-      stopped
-        ? "backing browser stopped; the next run launches a fresh one\n"
-        : "no backing browser was running; profile lock cleared\n",
-    );
+    // `stopped === false` means either "nothing was running" or "a browser was
+    // running and did not exit" (#125); browserStatus() tells them apart.
+    const status = await browserStatus();
+    process.stdout.write(`${stopMessage(stopped, status.running)}\n`);
     return 0;
   }
   if (argv[0] === "--import-chrome-profile") {

@@ -46,7 +46,7 @@ import { importLoginCookiesFromExtension } from './login-extension.ts'
 import { BrowserStateStore } from './browser-state.ts'
 import { installTui } from './tui/integration.ts'
 import { installBrowserPanel } from './tui/panel.ts'
-import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserState, readTaskSpaceGroups } from './worker-client.ts'
+import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserStateWithFallback, readTaskSpaceGroups } from './worker-client.ts'
 import { safeLocatorSummary, toolCallTitle } from './tui/presentation.ts'
 import { initCastServer, markEgoToolCall, getLastEgoActivity, publishCursor } from './cast-server.ts'
 import { EGO_HELP_DOCS, isEgoHelpVisible, renderEgoHelpList } from './help.ts'
@@ -2357,7 +2357,10 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   })
   const tui = installTui(ctx, browserState)
   installBrowserPanel(ctx, cfg, browserState, tui, {
-    createTransport: () => ({ readBrowserState, readTaskSpaceGroups, ensureWorker: makeEnsureWorker(ctx, cfg, ffmpegManager), get: proxyFrom, post: proxyPost }),
+    // The TUI panel gates its tab refresh on `running`; use the same
+    // DevToolsActivePort fallback as the worker so it is not blank while
+    // Chrome runs without browser.json (#123).
+    createTransport: () => ({ readBrowserState: readBrowserStateWithFallback, readTaskSpaceGroups, ensureWorker: makeEnsureWorker(ctx, cfg, ffmpegManager), get: proxyFrom, post: proxyPost }),
     openAgentWindow: () => openAgentWindow(ctx, cfg),
   })
   cfg.onColdStartFailure = () => tui.toast('Agent Browser could not start after retrying. Run ego_doctor for details.', 'error')

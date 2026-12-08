@@ -12,6 +12,7 @@ import { CaptureManager } from './capture-manager.ts'
 import { captureSnapshot } from './snapshot.ts'
 import { FfmpegCaptureBackend } from './capture-ffmpeg.ts'
 import { computeWindowBounds, widthWithDelta, clampViewportSize } from './window-size.ts'
+import { resolveBrowserEndpoint, resolveEgoProfileDir, type BrowserEndpoint, type BrowserStateSource } from './browser-endpoint.ts'
 
 const SENTINEL = '@@DSH_RESULT@@'
 const HOME = homedir() || process.env.HOME || process.env.USERPROFILE || '/root'
@@ -19,6 +20,9 @@ const IS_WIN = platform() === 'win32'
 const STATE_HOME = IS_WIN ? process.env.LOCALAPPDATA || join(HOME, 'AppData', 'Local') : process.env.XDG_STATE_HOME || join(HOME, '.local', 'state')
 const STATE_DIR = process.env.EGO_LINUX_STATE_DIR || join(STATE_HOME, 'ego-lite-linux')
 const BROWSER_STATE_FILE = join(STATE_DIR, 'browser.json')
+// The runtime's profile (paths.mjs PROFILE_DIR): its DevToolsActivePort is the
+// fallback when browser.json is gone while Chrome still runs (#123).
+const PROFILE_DIR = resolveEgoProfileDir()
 const CAST_STATE_FILE = join(STATE_DIR, 'ego-cast.json')
 
 interface CastConfig {
@@ -75,6 +79,7 @@ interface CachedFrame {
 interface ActiveBrowser {
   wsUrl: string
   port: number | null
+  source: BrowserStateSource
   ws: WebSocket
   cdp: CdpClient
   sessions: TargetSessions
@@ -244,20 +249,15 @@ const watchLeaseKeepAlive = setInterval(() => {
 watchLeaseKeepAlive.unref?.()
 
 
-async function readBrowserState(): Promise<{ port?: number } | null> {
-  try { return JSON.parse(await import('node:fs/promises').then((fs) => fs.readFile(BROWSER_STATE_FILE, 'utf8'))) as { port?: number } }
-  catch { return null }
-}
-
-async function resolveBrowser(): Promise<{ wsUrl: string; port: number | null } | null> {
-  if (process.env.EGO_LINUX_CDP_URL) return { wsUrl: process.env.EGO_LINUX_CDP_URL, port: null }
-  const state = await readBrowserState()
-  if (!state?.port) return null
-  try {
-    const response = await fetch(`http://127.0.0.1:${state.port}/json/version`, { signal: AbortSignal.timeout(1500) })
-    const wsUrl = response.ok ? (await response.json() as { webSocketDebuggerUrl?: string }).webSocketDebuggerUrl : null
-    return wsUrl ? { port: state.port ?? null, wsUrl } : null
-  } catch { return null }
+/**
+ * EGO_LINUX_CDP_URL, then browser.json, then the profile's DevToolsActivePort.
+ * browser.json alone is not a reliable record: it can be gone while Chrome
+ * lives, which left `active` null and the panel blank forever (#123). The
+ * fallback is read-only: the worker never writes browser.json and never
+ * invents a pid for it, since `--stop` kills whatever pid that file names.
+ */
+async function resolveBrowser(): Promise<BrowserEndpoint | null> {
+  return resolveBrowserEndpoint({ stateFile: BROWSER_STATE_FILE, profileDir: PROFILE_DIR })
 }
 
 async function listTargets(): Promise<Array<{ targetId: string; url: string; title: string; type: string }>> {
@@ -487,7 +487,9 @@ async function main(): Promise<void> {
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     try {
-      if (req.method === 'GET' && url.pathname === '/api/health') return sendJson(res, 200, { workerOk: true, browserConnected: !!active, capture: manager.status() })
+      // browserStateSource says how the connected browser was found, so a
+      // report can tell a DevToolsActivePort attach from a browser.json one.
+      if (req.method === 'GET' && url.pathname === '/api/health') return sendJson(res, 200, { workerOk: true, browserConnected: !!active, browserStateSource: active?.source ?? null, capture: manager.status() })
       if (req.method === 'GET' && url.pathname === '/api/spaces') return sendJson(res, 200, { ok: true, spaces: active ? await snapshotSpaces() : [], capture: manager.status() })
       if (req.method === 'GET' && url.pathname === '/api/snapshot') {
         const browser = active

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { EgoContext, ResolvedConfig } from './types.ts'
 import type { FfmpegInstallationManager, FfmpegStatus } from './ffmpeg-installation.ts'
 import { resolveEgoStateDir } from './login-import.ts'
+import { discoverDevToolsActivePort, resolveEgoProfileDir, type BrowserStateSource } from './worker/browser-endpoint.ts'
 
 const WORKER_BIN = fileURLToPath(new URL('../bin/ego-cast-worker.mjs', import.meta.url))
 
@@ -225,6 +226,8 @@ export async function readTaskSpaceGroups(): Promise<readonly TaskSpaceGroup[]> 
 export interface BrowserProcessState {
   running: boolean
   headless?: boolean
+  /** How readBrowserStateWithFallback() established `running`; absent when not running. */
+  source?: Exclude<BrowserStateSource, 'env'>
 }
 
 /** Read browser metadata without launching the browser or the cast worker. */
@@ -237,6 +240,22 @@ export async function readBrowserState(): Promise<BrowserProcessState> {
   } catch {
     return { running: false }
   }
+}
+
+/**
+ * readBrowserState() plus the worker's DevToolsActivePort fallback, for every
+ * host path where `running` gates behaviour (#123). browser.json can be gone
+ * while Chrome lives, and trusting it alone short-circuited the panel to "no
+ * live agent browser" without ever starting the worker that could attach.
+ * Read-only, like the worker: it reports no pid and never writes browser.json,
+ * because `--stop` kills whatever pid that file names.
+ */
+export async function readBrowserStateWithFallback(): Promise<BrowserProcessState> {
+  const state = await readBrowserState()
+  if (state.running) return { ...state, source: 'state-file' }
+  const found = await discoverDevToolsActivePort(resolveEgoProfileDir())
+  // A dead state file's `headless` describes an earlier browser, so drop it.
+  return found ? { running: true, source: 'devtools-active-port' } : state
 }
 
 /** Fetch one PNG without starting a worker or subscribing to its live stream. */

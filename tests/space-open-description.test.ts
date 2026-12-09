@@ -61,6 +61,14 @@ describe('ego_space_open description matches the configured space model', () => 
     expect(name.description).not.toContain("ALWAYS specify 'default'")
   })
 
+  it('uses the configured default space as the session space base', () => {
+    const tool = spaceOpenTool({ defaultSpace: 'work' })
+    expect(tool.description).toContain('work-<sid8>')
+    expect(tool.description).not.toContain('dsh-agent-<sid8>')
+    expect(tool.parameters.properties.name.description).toContain('work-<sid8>')
+    expect(tool.parameters.properties.name.description).not.toContain('dsh-agent-<sid8>')
+  })
+
   it('keeps the persistent-profile \'default\' wording when session scoping is off', () => {
     const tool = spaceOpenTool({ sessionScopedSpaces: false })
     expect(tool.description).toContain("ALWAYS use or reuse the single 'default' space")

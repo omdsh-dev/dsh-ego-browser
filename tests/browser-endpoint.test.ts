@@ -11,7 +11,7 @@ import {
   resolveBrowserEndpoint,
   resolveEgoProfileDir,
 } from '../src/worker/browser-endpoint.ts'
-import { readBrowserState, readBrowserStateWithFallback } from '../src/worker-client.ts'
+import { readBrowserState, readBrowserStateWithFallback, resetBrowserStateFallbackCache } from '../src/worker-client.ts'
 import { initCastServer } from '../src/cast-server.ts'
 import { resolveConfig } from '../src/config.ts'
 
@@ -22,11 +22,13 @@ import { resolveConfig } from '../src/config.ts'
 const ID_A = '/devtools/browser/0b3c6a52-6f1e-4b8e-9d3a-2f1c9e7a5d10'
 const ID_B = '/devtools/browser/7d4e2f19-3c8a-4b61-a0f5-9e2d1c6b8a37'
 
-interface FakeDevTools { port: number; close(): Promise<void> }
+interface FakeDevTools { port: number; hits: number; close(): Promise<void> }
 
 /** Answers /json/version the way Chrome does, as the browser `browserPath`. */
 async function startFakeDevTools(browserPath: string): Promise<FakeDevTools> {
+  let hits = 0
   const server = createServer((req, res) => {
+    hits += 1
     if (req.url !== '/json/version') { res.writeHead(404).end(); return }
     const { port } = server.address() as AddressInfo
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -35,6 +37,7 @@ async function startFakeDevTools(browserPath: string): Promise<FakeDevTools> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   return {
     port: (server.address() as AddressInfo).port,
+    get hits() { return hits },
     close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()) }),
   }
 }
@@ -74,6 +77,8 @@ beforeEach(async () => {
   // state dir and profile, which may hold a live agent browser.
   vi.stubEnv('EGO_LINUX_STATE_DIR', stateDir)
   vi.stubEnv('EGO_LINUX_PROFILE', profileDir)
+  // The fallback-probe TTL cache is module-scoped; it must not outlive a test.
+  resetBrowserStateFallbackCache()
 })
 
 afterEach(async () => {
@@ -228,6 +233,36 @@ describe('host browser state with the DevToolsActivePort fallback', () => {
     await writePortFile(profileDir, `${chrome.port}\n${ID_A}`)
     await writeFile(stateFile(), JSON.stringify({ pid: -1, headless: false }))
     expect(await readBrowserStateWithFallback()).toEqual({ running: true, source: 'devtools-active-port' })
+  })
+
+  it('caches the fallback probe: two calls inside the TTL probe once', async () => {
+    const chrome = await devtools(ID_A)
+    await writePortFile(profileDir, `${chrome.port}\n${ID_A}`)
+    resetBrowserStateFallbackCache(60_000)
+    expect(await readBrowserStateWithFallback()).toEqual({ running: true, source: 'devtools-active-port' })
+    expect(await readBrowserStateWithFallback()).toEqual({ running: true, source: 'devtools-active-port' })
+    expect(chrome.hits).toBe(1)
+  })
+
+  it('re-probes after the TTL expires', async () => {
+    const chrome = await devtools(ID_A)
+    await writePortFile(profileDir, `${chrome.port}\n${ID_A}`)
+    resetBrowserStateFallbackCache(0) // every call sees an already-expired entry
+    expect(await readBrowserStateWithFallback()).toEqual({ running: true, source: 'devtools-active-port' })
+    expect(await readBrowserStateWithFallback()).toEqual({ running: true, source: 'devtools-active-port' })
+    expect(chrome.hits).toBe(2)
+  })
+
+  it('a valid browser.json never consults the cache', async () => {
+    await writeFile(stateFile(), JSON.stringify({ pid: process.pid, headless: true }))
+    expect(await readBrowserStateWithFallback()).toEqual({ running: true, headless: true, source: 'state-file' })
+    // The short-circuit must not have written to the cache: once the file goes
+    // dead, the very next call probes afresh instead of replaying a stale hit.
+    await writeFile(stateFile(), JSON.stringify({ pid: -1 }))
+    const chrome = await devtools(ID_A)
+    await writePortFile(profileDir, `${chrome.port}\n${ID_A}`)
+    expect(await readBrowserStateWithFallback()).toEqual({ running: true, source: 'devtools-active-port' })
+    expect(chrome.hits).toBe(1)
   })
 
   it('only reads: no browser.json and no pid are made up', async () => {

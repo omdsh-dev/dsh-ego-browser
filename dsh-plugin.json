@@ -2,7 +2,7 @@
   "$schema": "https://dsh.community/schemas/dsh-plugin-0.15.json",
   "id": "dsh-ego-browser",
   "name": "ego-browser",
-  "version": "0.15.4",
+  "version": "0.16.0",
   "manifestVersion": "0.15",
   "facets": {
     "host": {
@@ -65,7 +65,7 @@
               ],
               "label": "Tool profile",
               "kind": "select",
-              "hint": "Full registers all ego_* tools; Lite registers a compact core set to reduce context.",
+              "hint": "Full registers all ego_* tools; Lite registers a compact core set; Auto starts with 8 core tools and adds the rest on first use (~71% fewer tool-definition tokens while idle).",
               "options": [
                 {
                   "value": "full",
@@ -74,6 +74,10 @@
                 {
                   "value": "lite",
                   "label": "Lite"
+                },
+                {
+                  "value": "auto",
+                  "label": "Auto"
                 }
               ],
               "titles": {
@@ -82,7 +86,7 @@
               },
               "hintTitles": {
                 "en": "Full registers all ego_* tools; Lite registers a compact core set to reduce context.",
-                "zh": "Full 注册全部 ego_* 工具；Lite 只注册核心工具集，减少上下文占用。"
+                "zh": "Full 注册全部 ego_* 工具；Lite 只注册核心工具集；Auto 常驻 8 个核心工具、首次使用后自动补齐其余（空闲时工具定义 token 少约 71%）。"
               }
             },
             {

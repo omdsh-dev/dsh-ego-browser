@@ -138,7 +138,7 @@ dsh plugin --profile desktop add dsh-ego-browser@0.16.0
 ## ✨ 近期亮点
 
 - **v0.16.0**：**观察窗多页卡片 + 按需工具注入 + 无头模式** —— 每页一张带完整工具栏的卡片，另有「全部页面」缩略图总览、其他会话只读、按页人机验证；新增 `toolProfile: auto`（常驻 8 个核心工具，首次使用后自动补齐其余，空闲时工具定义省约 71%）、`headless` 设置、面板「释放浏览器」与按会话新建页面；同时修掉四个面板/worker 缺陷。
-- **v0.15.4**：**macOS 孤儿浏览器 + 面板空白 + 会话空间**——darwin 改用进程枚举精确清理抢占 profile 的 Chrome（不再删锁不杀进程）；rowser.json 缺失时 worker 回退 DevToolsActivePort 恢复画面；go_space_open 不再把模型赶进所有会话共享的 default。
+- **v0.15.4**：**macOS 孤儿浏览器 + 面板空白 + 会话空间**——darwin 改用进程枚举精确清理抢占 profile 的 Chrome（不再删锁不杀进程）；`browser.json` 缺失时 worker 回退 `DevToolsActivePort` 恢复画面；`ego_space_open` 不再把模型赶进所有会话共享的 `default`。
 - **v0.15.3**：**DSH Desktop 0.2.3+ 侧栏鉴权修复**——适配新版 web server 的路由级鉴权：宿主已放行的请求（带 admitted peer）不再被旧 cookie 检查拒绝，旧宿主仍保留 cookie 兜底。
 - **v0.15.2**：**GPL-3.0-only 许可证变更**——项目本体改用 GPL-3.0-only；内置 ego-lite runtime 保留 MIT，FFmpeg 仍按需下载并单独遵循 GPL-3.0-or-later。
 - **v0.15.1**：**安全修复**——`/ego/api/*` 现在要求 DSH auth cookie；`chromePath`/`ffmpegPath`/`chromeArgs`/`egoCliArgs` 仅允许本地 profile 配置，不再允许 HTTP 写入。
@@ -370,7 +370,7 @@ Metadata polling runs about every two seconds only while the panel is visible; t
 
 When the existing metadata response includes `capture`, the panel displays its backend, state and optional code in one line. This uses the same metadata refresh and starts no additional request or live stream; disabled relay or a stopped browser clears the row.
 
-## 工具清单（35 个，前缀 `ego_`，完整索引见 `ego_help`）
+## 工具清单（`full` 档 37 个，前缀 `ego_`，完整索引见 `ego_help`）
 
 | 类别 | 工具 |
 |---|---|
@@ -404,6 +404,14 @@ When the existing metadata response includes `capture`, the panel displays its b
 - **在当前会话的空间打开**。`POST /api/ego/open-window` 可带 `sessionId`，开启会话级空间时新页面落在该会话自己的空间，默认格式为 `dsh-agent-<sid8>`。
 - 操作时上方地址行就地显示提示，2 秒后恢复。
 - 面板关闭、sidebar Tab 隐藏或组件卸载后，1.5 秒宽限结束即停止画面生产。仅把 DSH 窗口切到后台不会停止串流，避免回前台时反复重建 WGC/FFmpeg；异常关闭由 120 秒 worker lease 超时兜底。
+
+### DS Bot 桌面端（0.4.x）
+
+DS Bot 用自己的自绘前端，不再加载 DSH Web 的客户端模块（`dsh.client`），所以这个插件在它里面默认只出现「引擎插件」卡片、看不到观察窗。0.16.0 起提供 `dsBot.ui` 入口（`ui/dsbot.mjs`），把精简版观察窗挂到 `sidebar.right.pane.tab`：
+
+- **打开方式**：右侧工作区面板的「+（新标签页）」菜单 → 「Agent 浏览器」。**每次重启 DS Bot 后需要重新点开一次**（宿主不持久化插件标签页，这是 DS Bot 自身行为，不是本插件状态丢失）。
+- **能力**：页面列表（标题/网址/活跃页）、实时画面（SSE `/api/ego/stream`）、在地址栏输入网址新开页面、二次确认「释放浏览器」；空态（没有运行中的浏览器 / 还没有打开的页面）和错误态都会显式写出原因与 HTTP 状态，不会留白。
+- **依赖**：宿主侧 `ego_*` 工具与 `/api/ego/*` 路由由同一个 bundle 提供，无需额外配置；插件卡片图标走 `package.json` 的内联 data URI。
 
 ### 画面后端
 

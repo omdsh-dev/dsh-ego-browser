@@ -5,8 +5,10 @@
 ## [0.16.0] - 2026-12-09 — 观察窗多页卡片、按需工具注入、无头模式
 
 ### 新增
+- **DS Bot 桌面端（0.4.x）现在有观察窗**（#120）：DS Bot 的自绘前端不加载 DSH Web 客户端模块，所以此前只显示引擎插件卡片、侧栏空白。新增 `dsBot.ui` 入口（`ui/dsbot.mjs`，ESM、`apply(ctx)`）把观察窗挂到 `sidebar.right.pane.tab`：页面列表 + 实时画面（SSE `/api/ego/stream`）+ 打开网址 + 二次确认释放浏览器，空态与错误态都会显式说明原因。**打开方式**：右侧工作区面板的「+（新标签页）」菜单里选「Agent 浏览器」；每次重启应用后需要重新点开一次（宿主不持久化插件标签，这是 DS Bot 自身行为）。
+- **插件图标改为内联 data URI**：DS Bot 的插件卡片只接受 `data:image/(svg+xml|png|webp);base64,` 形式的图标，原先的文件路径会被判非法并回退成默认地球图标。
 - **观察窗改成统一的页面卡片列表**（#117，社区提案 @Vocllum）：每个页面一张带工具栏的卡片（后退 / 前进 / 刷新 / 地址栏 / 纵向填充 / 关闭，动作只作用于该页），另有「全部页面」缩略图总览；其他会话的页面只读展示；人机验证按页提示。
-- **	oolProfile: auto**（#119）：只常驻 8 个核心工具（status / help / doctor / navigate / snapshot / click / fill / screenshot），其余 29 个在本会话首次调用任意 `ego_*`（或挂载时检测到浏览器已在运行）后自动启用并保持。纯闲聊场景的工具定义从 37 个（约 9.3k tokens）降到 8 个（约 2.7k），省约 71%；默认仍是 `full`。
+- **`toolProfile: auto`**（#119）：只常驻 8 个核心工具（status / help / doctor / navigate / snapshot / click / fill / screenshot），其余 29 个在本会话首次调用任意 `ego_*`（或挂载时检测到浏览器已在运行）后自动启用并保持。纯闲聊场景的工具定义从 37 个（约 9.3k tokens）降到 8 个（约 2.7k），省约 71%；默认仍是 `full`。
 - **headless 设置**：后台浏览器不显示窗口、macOS 不在 Dock 出现；需要接管时点观察窗的「弹出窗口」。
 - **手动释放浏览器**（`POST /api/ego/release`）：与空闲回收同一条停止路径，未运行返回 `{ok:true, stopped:false}`。
 - **按会话新建页面**：`POST /api/ego/open-window` 可带 `sessionId`，新页面落在该会话自己的任务空间而不是共享空间。
@@ -20,7 +22,13 @@
 - 本版同时包含 0.15.4 的三项修复（macOS 孤儿 Chrome #125、`browser.json` 缺失导致面板空白 #123、`ego_space_open` 把模型赶进共享 `default` 空间 #124）。
 
 ### 测试
-- 全量 **827 passed / 8 skipped**；本轮新增约 90 个测试（多页面板、viewport-fit、缩略图预算与去重、桌面端发现回退、darwin 进程清理、`--stop` 三态文案、`auto` 工具档位）。
+- 全量 **838 passed / 8 skipped**；本轮新增约 100 个测试（多页面板、viewport-fit、缩略图预算与去重、桌面端发现回退、darwin 进程清理、`--stop` 三态文案、`auto` 工具档位）。
+
+
+### 已知问题
+- **观察窗补拍分辨率**：拟合（纵向填充）页面在 `deviceScaleFactor > 1` 时，静止页补拍仍按 CSS 像素宽度出图（已按 `maxWidth` 裁剪），但 agent 自身 `ego_screenshot`（独立进程、带 clip）与补拍在几十毫秒内重叠时，仍可能让页面短暂停在临时视口尺寸；`ViewportFitRegistry.repair` 会事后纠正，重新 apply/clear 也能恢复。根治需要在 worker 内自行缩放 PNG。
+- **面板没有 DOM 级测试**：观察窗的 4 个已修缺陷都用源码断言或纯函数测试钉住，真实渲染（布局、交互）仍需人工确认。
+- **`toolProfile: auto` 的首个请求**：若挂载时浏览器尚未运行，模型第一次只会看到 8 个核心工具，调用任意核心工具后补齐其余；这是该档位的固有代价，`full` 不受影响。
 
 ### 致谢
 观察窗方案与可运行分支来自 @Vocllum（#117）；#123 的根因证据来自 @NimoXie15；#125 的进程枚举与锁语义分析来自 @yuxuan-fan。

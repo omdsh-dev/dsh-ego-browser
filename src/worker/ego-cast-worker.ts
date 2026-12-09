@@ -16,6 +16,7 @@ import { computeWindowBounds, widthWithDelta, clampViewportSize } from './window
 import { ViewportFitRegistry, TargetNotFoundError, PAGE_VIEWPORT_EXPRESSION, parsePageViewport, type PageViewport } from './viewport-fit.ts'
 import { createTaskSpaceReader, tagTargets } from '../task-spaces-file.ts'
 import { resolveBrowserEndpoint, resolveEgoProfileDir, type BrowserEndpoint, type BrowserStateSource } from './browser-endpoint.ts'
+import { FitIdleGuard, fitIdleClearMs, isPanelConsumerRequest } from './fit-idle.ts'
 
 const SENTINEL = '@@DSH_RESULT@@'
 const HOME = homedir() || process.env.HOME || process.env.USERPROFILE || '/root'
@@ -507,18 +508,12 @@ interface WindowSizeCacheEntry {
 const windowSizeCache = new Map<string, WindowSizeCacheEntry>()
 const windowSizeViewportRefresh = new Map<string, ReturnType<typeof setTimeout>>()
 
-/**
- * A "fit to sidebar" override is the panel's view of a page, but it also changes
- * the viewport the agent automates against. A panel that vanished without
- * sending `clear` (closed tab, crashed shell) must not leave the agent browser
- * stuck at sidebar width, so with no panel connection AND no request for this
- * long every fit is cleared. The spaces payload is the source of truth: a
- * panel that returns finds no `fit` and re-applies if it still wants one.
- */
 // EGO_CAST_FIT_IDLE_MS is an undocumented test hook (a real-browser check cannot wait five minutes).
-const FIT_IDLE_CLEAR_MS = Number(process.env.EGO_CAST_FIT_IDLE_MS) > 0 ? Number(process.env.EGO_CAST_FIT_IDLE_MS) : 5 * 60_000
-let lastConsumerAt = Date.now()
-let fitClearInFlight = false
+// The guard reads `active` through these closures so a browser reconnect (active is reassigned) is picked up.
+const fitIdle = new FitIdleGuard(fitIdleClearMs(), {
+  fittedCount: () => (active ? active.viewportFit.fittedTargetIds().length : 0),
+  clearAll: () => (active ? active.viewportFit.clearAll() : Promise.resolve(0)),
+})
 
 /**
  * After a fit/unfit, make the capture session advertise the new CSS viewport at
@@ -559,9 +554,10 @@ async function main(): Promise<void> {
   rmSync(CAST_STATE_FILE, { force: true })
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    // The host pokes /api/viewport/repair after every agent script. That is not a panel being open, so it
-    // must not keep an abandoned fit alive past the idle clear.
-    if (url.pathname !== '/api/viewport/repair') lastConsumerAt = Date.now()
+    // Only panel-owned paths count as consumer activity (see fit-idle.ts): the host's /api/health
+    // probe (every ego_* call) and /api/viewport/repair (after every agent script) are NOT a panel
+    // being open, and must not keep an abandoned fit alive past the idle clear.
+    if (isPanelConsumerRequest(req.method, url.pathname)) fitIdle.refresh()
     try {
       // browserStateSource says how the connected browser was found, so a
       // report can tell a DevToolsActivePort attach from a browser.json one.
@@ -847,11 +843,10 @@ async function main(): Promise<void> {
   mkdirSync(STATE_DIR, { recursive: true })
   writeFileSync(CAST_STATE_FILE, JSON.stringify({ port, pid: process.pid }, null, 2))
   const metadataTimer = setInterval(() => {
-    if (sseClients.size > 0) lastConsumerAt = Date.now()
-    else if (active && !fitClearInFlight && Date.now() - lastConsumerAt > FIT_IDLE_CLEAR_MS && active.viewportFit.fittedTargetIds().length > 0) {
-      fitClearInFlight = true
-      void active.viewportFit.clearAll().catch(() => { /* retried on the next tick */ }).finally(() => { fitClearInFlight = false })
-    }
+    // A connected panel keeps the clock fresh; without one, tick clears every fit once the
+    // idle window passed (a vanished panel must not leave the agent's page at sidebar width).
+    if (sseClients.size > 0) fitIdle.refresh()
+    else void fitIdle.tick()
     if (!active || sseClients.size === 0) return
     snapshotSpaces().then((spaces) => broadcast('spaces', spaces)).catch(() => { /* ignore */ })
   }, 1000)

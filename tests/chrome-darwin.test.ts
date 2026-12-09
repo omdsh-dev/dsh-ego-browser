@@ -7,7 +7,7 @@ import { __test } from "../runtime/ego-linux/src/chrome.mjs";
 
 /**
  * The macOS paths read the process table through the injected `host`, so a
- * staged listing stands in for pgrep/ps on any test machine and nothing real
+ * staged listing stands in for ps/pgrep on any test machine and nothing real
  * is ever signalled.
  */
 interface Row {
@@ -21,7 +21,7 @@ interface KillRecord {
 }
 
 interface HostOptions {
-  /** "pgrep" answers the first listing; "ps-only" makes pgrep fail so the ps fallback answers; "none" fails both. */
+  /** "pgrep" makes the ps listing answer nothing so the pgrep fallback answers; "ps-only" lets ps answer and pgrep is never reached; "none" fails both. */
   listing?: "pgrep" | "ps-only" | "none";
   /** Which signal actually ends a process. "never" simulates one stuck in an uninterruptible wait. */
   dieOn?: string | "never";
@@ -32,11 +32,14 @@ interface HostOptions {
 function darwinHost(rows: Row[], alive: Set<number>, options: HostOptions = {}) {
   const { listing = "pgrep", dieOn = "SIGKILL", readlinkTarget = "ENOENT" } = options;
   const killed: KillRecord[] = [];
+  const calls: string[][] = [];
   const host = {
     platform: "darwin",
     capture: async (_file: string, args: string[]) => {
+      calls.push(args);
       if (listing === "none") return null;
-      if (listing === "ps-only" && args[0] === "-lf") return null; // pgrep is missing; ps answers
+      // ps (-axww) is tried first; zero rows falls through to pgrep (-lf).
+      if (listing === "pgrep" && args[0] === "-axww") return "";
       return rows.map((r) => `${r.pid} ${r.command}`).join("\n");
     },
     kill: (pid: number, signal: string) => {
@@ -50,7 +53,7 @@ function darwinHost(rows: Row[], alive: Set<number>, options: HostOptions = {}) 
     isAlive: (pid: number) => alive.has(pid),
     sleep: async () => {},
   };
-  return { host, killed, alive };
+  return { host, killed, alive, calls };
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -121,6 +124,37 @@ describe("ownsOurProfile on darwin (#125)", () => {
   it("is false when the process table cannot be read", async () => {
     const { host } = darwinHost([], new Set([4242]), { listing: "none" });
     expect(await __test.ownsOurProfile(4242, PROFILE, host)).toBe(false);
+  });
+});
+
+describe("darwin listing order (#125)", () => {
+  const PROFILE = "/Users/tester/Library/Application Support/ego browser";
+
+  it("consults ps -axww first and trusts its untruncated answer alone", async () => {
+    const rows = [
+      {
+        pid: 4242,
+        command: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${PROFILE} --class=ego-lite-linux`,
+      },
+    ];
+    const { host, calls } = darwinHost(rows, new Set([4242]), { listing: "ps-only" });
+    expect(await __test.ownsOurProfile(4242, PROFILE, host)).toBe(true);
+    expect(calls).toEqual([["-axww", "-o", "pid=,command="]]);
+  });
+
+  it("falls back to pgrep only after ps produced no rows", async () => {
+    const rows = [
+      {
+        pid: 4242,
+        command: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${PROFILE} --class=ego-lite-linux`,
+      },
+    ];
+    const { host, calls } = darwinHost(rows, new Set([4242]));
+    expect(await __test.ownsOurProfile(4242, PROFILE, host)).toBe(true);
+    expect(calls).toEqual([
+      ["-axww", "-o", "pid=,command="],
+      ["-lf", "."],
+    ]);
   });
 });
 

@@ -410,10 +410,14 @@ export async function clearStaleCrashMark(profileDir) {
 // a process listing instead.
 
 // Absolute paths, so whatever comes first on PATH cannot change the output
-// format. ps is the fallback for a system where pgrep is missing or fails.
+// format. ps -axww comes first because it never truncates long command lines:
+// pgrep cuts its output to COLUMNS and, on a macOS that ignores COLUMNS, a
+// truncated line loses --user-data-dir= and the sweep silently matches
+// nothing (#125). pgrep remains the fallback for a system where ps is
+// missing or fails.
 const DARWIN_PROCESS_LISTINGS = [
-  ["/usr/bin/pgrep", ["-lf", "."]],
   ["/bin/ps", ["-axww", "-o", "pid=,command="]],
+  ["/usr/bin/pgrep", ["-lf", "."]],
 ];
 
 // A listing takes milliseconds. The bound is there because a sweep that hangs

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { CdpCaptureBackend, TargetSessions, type RunExclusive } from "../src/worker/capture-cdp.ts";
+import type { FitHolder } from "../src/worker/viewport-fit.ts";
 import type { CdpClient } from "../src/worker/cdp-client.ts";
 
 class FakeCdp {
@@ -87,16 +88,35 @@ describe("CDP capture backend: a picture of the watched page on demand", () => {
     await backend.stop();
   });
 
-  it("never clips: a clipped screenshot rewrites the page's device emulation and can leave it stuck", async () => {
-    // Whatever the viewport, wide or tall, the request carries no clip (and so no scale).
-    for (const viewport of [{ viewportW: 400, viewportH: 700 }, { viewportW: 1920, viewportH: 1080 }, { viewportW: 0, viewportH: 0 }]) {
+  it("clips only pages wider than maxWidth: a clipped screenshot rewrites the page's device emulation, so it is reserved for the width cap", async () => {
+    // A page inside maxWidth is never clipped (a clipped screenshot with a scale other than 1
+    // rewrites the page's device emulation and can leave it stuck); one wider than the cap is
+    // clipped to honour it, mirroring /api/snapshot's thumbnails. An unknown viewport (0) is
+    // not clipped either: there is nothing to clip against.
+    for (const viewport of [{ viewportW: 400, viewportH: 700 }, { viewportW: 0, viewportH: 0 }]) {
       const { cdp, backend } = watched(viewport);
       await backend.start({ targetId: "t" });
       await backend.refresh();
       expect(cdp.shots()).toHaveLength(1);
       expect(cdp.shots()[0].params).not.toHaveProperty("clip");
+      expect(cdp.shots()[0].sessionId).toBe("control");
       await backend.stop();
     }
+  });
+
+  it("clips a page wider than maxWidth to the cap, so the emitted frame honours maxWidth", async () => {
+    const { cdp, backend, frames } = watched({ viewportW: 1920, viewportH: 1080 });
+    await backend.start({ targetId: "t" }); // no maxWidth argument: the config ceiling 960 applies
+    await backend.refresh();
+    expect(cdp.shots()).toEqual([{
+      method: "Page.captureScreenshot",
+      params: { format: "jpeg", quality: 55, captureBeyondViewport: false, clip: { x: 0, y: 0, width: 1920, height: 1080, scale: 0.5 } },
+      sessionId: "control",
+    }]);
+    // Output pixels: 1920 * 0.5 = 960 = maxWidth.
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({ targetId: "t", data: "pic", vw: 1920, vh: 1080, backstop: true });
+    await backend.stop();
   });
 
   it("refresh() does nothing when no page is being watched", async () => {
@@ -161,13 +181,13 @@ describe("CDP capture backend: a picture of the watched page on demand", () => {
   // screenshot started while a clipped one of the same session is running writes the clipped one's temporary
   // emulation back when it ends, which undoes a fit applied in between.
   describe("queued with the page's other emulation work", () => {
-    /** A runExclusive that records what it is asked to run, and holds each task until released. */
+    /** A runExclusive that records what it is asked to run, and holds each task until released (with the holder the worker's wiring would hand over). */
     function gate() {
       const asked: string[] = [];
-      const releases: Array<() => void> = [];
+      const releases: Array<(holder?: FitHolder) => void> = [];
       const runExclusive: RunExclusive = (targetId, task) => {
         asked.push(targetId);
-        return new Promise((resolve, reject) => { releases.push(() => task().then(resolve, reject)); });
+        return new Promise((resolve, reject) => { releases.push((holder) => task(holder).then(resolve, reject)); });
       };
       return { asked, releases, runExclusive };
     }
@@ -205,6 +225,26 @@ describe("CDP capture backend: a picture of the watched page on demand", () => {
       await backend.stop();
     });
 
+    it("takes a fitted page's clipped picture on the fit session, compensating its scale factor", async () => {
+      const g = gate();
+      const { cdp, backend, frames } = watched({ viewportW: 1920, viewportH: 1080 }, undefined, g.runExclusive);
+      await backend.start({ targetId: "t" });
+      const refreshing = backend.refresh();
+      await flush();
+      // The worker's wiring hands the task the fit holder; a fitted page's clip runs on that session.
+      g.releases[0]({ sessionId: "fit-session", deviceScaleFactor: 2 });
+      await refreshing;
+      expect(cdp.shots()).toEqual([{
+        method: "Page.captureScreenshot",
+        params: { format: "jpeg", quality: 55, captureBeyondViewport: false, clip: { x: 0, y: 0, width: 1920, height: 1080, scale: 0.25 } },
+        sessionId: "fit-session",
+      }]);
+      // Output pixels: 1920 * 0.25 * 2 (fit scale factor) = 960 = maxWidth.
+      expect(frames).toHaveLength(1);
+      expect(frames[0]).toMatchObject({ vw: 1920, vh: 1080, backstop: true });
+      await backend.stop();
+    });
+
     it("publishes nothing when the watch ended or moved on while the picture waited", async () => {
       for (const ending of ["stop", "switch"] as const) {
         const g = gate();
@@ -238,7 +278,7 @@ describe("CDP capture backend: a picture of the watched page on demand", () => {
     });
 
     it("hands a failure of the picture back to the caller through the queue", async () => {
-      const { cdp, backend } = watched({ viewportW: 400, viewportH: 700 }, undefined, (_targetId, task) => task());
+      const { cdp, backend } = watched({ viewportW: 400, viewportH: 700 }, undefined, (_targetId, task) => task(undefined));
       await backend.start({ targetId: "t" });
       cdp.call = async (method: string) => { if (method === "Page.captureScreenshot") throw new Error("target closed"); return {}; };
       await expect(backend.refresh()).rejects.toThrow("target closed");

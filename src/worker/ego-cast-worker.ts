@@ -242,7 +242,8 @@ const manager = new CaptureManager({
       const browser = active
       if (!browser) throw new Error('no live browser')
       // The idle-page picture queues with thumbnails and fit apply/clear of the same page (see runExclusive).
-      return new CdpCaptureBackend({ cdp: browser.cdp, sessions: browser.sessions, getConfig: () => castConfig, onStatus, onJpegFrame: publishJpeg, runExclusive: (targetId, task) => browser.viewportFit.exclusive(targetId, () => task()), judgeFrame: (targetId, size) => browser.viewportFit.checkPicture(targetId, size) })
+      // The holder (fit session + scale factor) is passed through so a picture that must clip can run on it.
+      return new CdpCaptureBackend({ cdp: browser.cdp, sessions: browser.sessions, getConfig: () => castConfig, onStatus, onJpegFrame: publishJpeg, runExclusive: (targetId, task) => browser.viewportFit.exclusive(targetId, (holder) => task(holder)), judgeFrame: (targetId, size) => browser.viewportFit.checkPicture(targetId, size) })
     },
     ffmpeg: ({ generation, onStatus }) => {
       if (!active) throw new Error('no live browser')

@@ -176,6 +176,41 @@ export function thumbKey(page: Pick<PageInfo, 'url' | 'title'>): string {
 }
 
 /**
+ * How many stills the panel keeps before dropping the oldest. The budget
+ * grows with the live page count: evicting the still of a page that is
+ * still live would make the panel request it again immediately, which
+ * evicts another — an endless evict→refetch loop (M3). The host caps the
+ * list it serves, so the budget stays bounded.
+ */
+export function stillBudget(pageCount: number, minimum: number): number {
+  return Math.max(minimum, Math.max(0, pageCount))
+}
+
+/** What the panel knows about one page's card still. */
+export interface StillFetchState {
+  /** Navigation key of the last successful fetch; kept after the LRU budget evicted the bitmap. */
+  readonly fetchedKey?: string
+  /** Navigation key currently queued or in flight. */
+  readonly pendingKey?: string
+  /** Last failure, with the key it failed for. */
+  readonly failed?: { readonly key: string; readonly at: number }
+}
+
+/**
+ * Whether a card's still must be (re)requested for a navigation key. A page
+ * whose still was already fetched for this key is skipped even when the LRU
+ * budget evicted its bitmap: eviction frees memory only, not the knowledge
+ * that the page was captured — re-requesting it would evict another and
+ * start the evict→refetch loop again (M3).
+ */
+export function stillNeedsFetch(state: StillFetchState, pageKey: string, now: number, retryMs: number): boolean {
+  if (state.fetchedKey === pageKey) return false
+  if (state.pendingKey === pageKey) return false
+  if (state.failed && state.failed.key === pageKey && now - state.failed.at < retryMs) return false
+  return true
+}
+
+/**
  * Where the panel lands the first time it knows how many pages the conversation
  * has: the live view for one, the card overview for several. Decided once — a
  * page opening later must not yank the user out of the one they are watching.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   fitIsCurrent, fitsToRelease, fitTarget, groupPages, initialView, isBlankPage, isPageLive, leadPage, pageFit, pageSubtitle,
-  scopeGroups, scopePages, sessionSpaceSuffix, spaceLabel, thumbKey,
+  scopeGroups, scopePages, sessionSpaceSuffix, spaceLabel, stillBudget, stillNeedsFetch, thumbKey,
   type LabelStrings, type PageInfo,
 } from '../src/client/spaces-model.ts'
 import { spaceNameForSession } from '../src/index.ts'
@@ -108,6 +108,37 @@ describe('pageSubtitle / thumbKey / initialView', () => {
 
   it('opens the live view for one page and the card overview for several', () => {
     expect([initialView(0), initialView(1), initialView(2), initialView(5)]).toEqual(['focus', 'focus', 'grid', 'grid'])
+  })
+})
+
+describe('stillBudget / stillNeedsFetch (M3: no evict→refetch loop)', () => {
+  it('grows the still budget with the live page count, so a live page is never evicted', () => {
+    // 24 is the fixed floor; 25+ pages must not evict one and immediately re-request it
+    expect([stillBudget(0, 24), stillBudget(5, 24), stillBudget(24, 24)]).toEqual([24, 24, 24])
+    expect([stillBudget(25, 24), stillBudget(30, 24), stillBudget(200, 24)]).toEqual([25, 30, 200])
+  })
+
+  it('treats a fetched still as fetched even after the LRU budget evicted its bitmap', () => {
+    // fetched for this exact key → skip, whether or not the bitmap survived
+    expect(stillNeedsFetch({ fetchedKey: 'k' }, 'k', 1000, 20_000)).toBe(false)
+    // fetched for an older navigation → this key still needs a request
+    expect(stillNeedsFetch({ fetchedKey: 'old' }, 'k', 1000, 20_000)).toBe(true)
+    // nothing known yet
+    expect(stillNeedsFetch({}, 'k', 1000, 20_000)).toBe(true)
+  })
+
+  it('skips a still that is already queued or in flight', () => {
+    expect(stillNeedsFetch({ pendingKey: 'k' }, 'k', 1000, 20_000)).toBe(false)
+    expect(stillNeedsFetch({ pendingKey: 'other' }, 'k', 1000, 20_000)).toBe(true)
+  })
+
+  it('backs off after a failure for the same key, and tries again after the window or on a new key', () => {
+    const failed = { key: 'k', at: 1000 }
+    expect(stillNeedsFetch({ failed }, 'k', 5000, 20_000)).toBe(false)
+    expect(stillNeedsFetch({ failed }, 'k', 21_001, 20_000)).toBe(true)
+    expect(stillNeedsFetch({ failed }, 'other', 5000, 20_000)).toBe(true)
+    // a later successful fetch outranks the earlier failure
+    expect(stillNeedsFetch({ fetchedKey: 'k', failed }, 'k', 5000, 20_000)).toBe(false)
   })
 })
 

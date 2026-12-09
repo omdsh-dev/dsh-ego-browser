@@ -277,6 +277,25 @@ export async function readBrowserState(): Promise<BrowserProcessState> {
   }
 }
 
+// The TUI panel and /api/ego/spaces refresh every couple of seconds, and with
+// browser.json gone every refresh re-ran the DevToolsActivePort probe, so a
+// machine with a stale DevToolsActivePort paid the full probe timeout on every
+// refresh. Remember the probe outcome for a short TTL so those refreshes
+// coalesce. Only the *fallback* result is cached: a valid browser.json read
+// short-circuits in readBrowserStateWithFallback() and never touches this.
+const FALLBACK_PROBE_TTL_MS = 2000
+let fallbackProbeTtlMs = FALLBACK_PROBE_TTL_MS
+let fallbackProbe: { found: boolean; state: BrowserProcessState; at: number } | null = null
+
+/**
+ * Test hook: forget the cached fallback probe and optionally shrink the TTL,
+ * so the cache cannot outlive a test (or a test can prove it expires).
+ */
+export function resetBrowserStateFallbackCache(ttlMs = FALLBACK_PROBE_TTL_MS): void {
+  fallbackProbe = null
+  fallbackProbeTtlMs = ttlMs
+}
+
 /**
  * readBrowserState() plus the worker's DevToolsActivePort fallback, for every
  * host path where `running` gates behaviour (#123). browser.json can be gone
@@ -288,9 +307,19 @@ export async function readBrowserState(): Promise<BrowserProcessState> {
 export async function readBrowserStateWithFallback(): Promise<BrowserProcessState> {
   const state = await readBrowserState()
   if (state.running) return { ...state, source: 'state-file' }
+  const now = Date.now()
+  if (fallbackProbe && now - fallbackProbe.at < fallbackProbeTtlMs) {
+    // The fresh browser.json read already happened above. When the cached
+    // probe found nothing, that read (including a dead file's `headless`)
+    // is what a new probe would answer with anyway; when it found a browser,
+    // replay the remembered result.
+    return fallbackProbe.found ? fallbackProbe.state : state
+  }
   const found = await discoverDevToolsActivePort(resolveEgoProfileDir())
   // A dead state file's `headless` describes an earlier browser, so drop it.
-  return found ? { running: true, source: 'devtools-active-port' } : state
+  const result = found ? { running: true, source: 'devtools-active-port' as const } : state
+  fallbackProbe = { found: found !== null, state: result, at: now }
+  return result
 }
 
 /** Fetch one PNG without starting a worker or subscribing to its live stream. */

@@ -60,7 +60,7 @@ cookie 值不出现在任何日志与输出中；导入是单次快照。配合�
 
 **常驻执行器（v0.8.8，可选，默认关闭）**：设置页「常驻执行进程」开启后，`ego_*` 调用复用同一个 `ego-browser --serve` 进程——首次调用支付启动开销，之后每次 **~1–2 ms**（一次性 spawn 基准 ~340 ms）。浏览器被空闲回收或崩溃后，下一次调用自动回退到一次性 spawn 并重新拉起浏览器（带启动重试），随后恢复常驻；**已经写出的请求不会重试**，避免重复点击/填表。空闲停止时间可配（默认 30 分钟）。
 
-把 [CitroLabs/ego-lite](https://github.com/CitroLabs/ego-lite)（给 AI Agent 用的 Chromium）接入 DeepSeek Harness：以 **35 个结构化 `ego_*` 工具**驱动浏览器，并配一套**实时观察前端口**——agent 后台操作网页时，你能像看直播一样看到它正在浏览的每个页面，还能直接操作它。
+把 [CitroLabs/ego-lite](https://github.com/CitroLabs/ego-lite)（给 AI Agent 用的 Chromium）接入 DeepSeek Harness：以 **默认 `full` 档 37 个结构化 `ego_*` 工具**驱动浏览器，并配一套**实时观察前端口**——agent 后台操作网页时，你能像看直播一样看到它正在浏览的每个页面，还能直接操作它。
 
 **一点私藏的独特之处（self-observation）**：agent 用的就是这一个 Chromium——连它操作 **DSH 自身**（管理会话、任务看板、调设置）时，观察窗也实时显示、你能随时接手。不只是"看得见 agent 在网页上干活"，连 agent 操作 DSH 界面本身都是全程可见、可掌控的。
 
@@ -402,7 +402,7 @@ When the existing metadata response includes `capture`, the panel displays its b
 - **更多菜单**。「⋯」提供访问历史、窗口尺寸同步和预设、弹出 Chrome 窗口及释放浏览器。需要在桌面接管无头浏览器时，点「弹出窗口」。
 - **适配侧栏**（`POST /api/ego/viewport`）。适配使用 CDP 采集。点「纵向填充」后拖动侧栏，网页会随之重排；切到别的页面或回到全部页面时恢复。FFmpeg 采集依赖桌面窗口，可切换到 CDP 使用适配。设备指标仿真把页面视口直接设成侧栏大小（Chrome 窗口缩不到约 500px 以下，所以不能靠改窗口）。body `{ targetId?, width, height, deviceScaleFactor? }` 应用、`{ targetId?, clear: true }` 清除；宽高限制在 240×160–3840×2160，`deviceScaleFactor` 限制在 1–3（省略时为 1）。注意 `deviceScaleFactor` 只改变**页面看到的** `devicePixelRatio`（DPR 媒体查询、`srcset` 选图），**不会让预览更清晰**：CDP screencast、静止页面的补拍帧、快照与缩略图的像素宽度始终是 CSS 像素宽度（运行时以 `--force-device-scale-factor=1` 启动 Chrome；实测 dpr 1/2/3 下都是 400 宽），点击坐标请按帧里的 `vw`/`vh`（CSS 像素）换算。已适配的页面在 `/api/ego/spaces` 里带 `fit: { width, height, deviceScaleFactor }`；适配或清除后观察窗约 0.2 秒内即拿到新尺寸的画面（即使页面本身不重绘）。agent 自己的 `ego_screenshot` 会把已适配页面的 DPR 重置为 1（甚至丢掉适配）；只要用过适配，每次 ego_* 脚本结束后 host 会让 worker 检查并恢复，通常几十毫秒内完成。
 - **在当前会话的空间打开**。`POST /api/ego/open-window` 可带 `sessionId`，开启会话级空间时新页面落在该会话自己的空间，默认格式为 `dsh-agent-<sid8>`。
-- 操作时下方网址行就地显示提示，2 秒后恢复。
+- 操作时上方地址行就地显示提示，2 秒后恢复。
 - 面板关闭、sidebar Tab 隐藏或组件卸载后，1.5 秒宽限结束即停止画面生产。仅把 DSH 窗口切到后台不会停止串流，避免回前台时反复重建 WGC/FFmpeg；异常关闭由 120 秒 worker lease 超时兜底。
 
 ### 画面后端

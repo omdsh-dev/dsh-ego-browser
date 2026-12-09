@@ -2,6 +2,22 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [0.15.4] - 2026-12-08 — macOS 孤儿浏览器、面板空白与多会话共享空间
+
+### 修复
+- **macOS 孤儿 Chrome 堆积、profile 被锁死**（#125）：`ownsOurProfile()` / `reapOrphanedBrowsers()` 只读 `/proc`，macOS 没有 procfs，于是归属判断恒为 `false`——`clearProfileLock()` 既不杀进程又删掉 `SingletonLock`，之后再也找不到那个浏览器，每次启动再叠一个实例，最终多个 Chrome 抢同一个 `Default/Web Data`。现在 darwin 改用 `/usr/bin/pgrep -lf .` 枚举（回退 `/bin/ps -axww -o pid=,command=`，3 秒硬超时，`COLUMNS=4096` 防截断），按 `--user-data-dir=` 的**参数边界**精确匹配，跳过 `--type=` 子进程，SIGTERM→等待→SIGKILL→再等待；SIGKILL 仍是幸存者的，**保留锁文件**并报告失败，不再制造"无主 profile"。
+- **杀不掉浏览器时不再删除状态文件**（#123、#125）：`stopBrowser()` 过去无条件 `rm browser.json`，即使浏览器还活着——而那个文件是唯一能再找到它的句柄。现在只有在确认停止（或本就没有浏览器）后才删除状态文件与清理 profile 锁，`ESRCH` 视为已停止。
+- **`--stop` 的输出不再误导**（#125）：`stopBrowser()` 返回 `false` 现在有两种含义（本来没运行 / 运行了但没退出）。`--stop` 改为在停止后用 `browserStatus()` 区分三态，浏览器幸存时明确说"没有退出、状态文件已保留"，而不是声称"profile lock cleared"。
+- **`browser.json` 缺失时观察窗永久空白**（#123）：worker 与 host 共用新的 `src/worker/browser-endpoint.ts`，发现顺序为 `EGO_LINUX_CDP_URL` → 有效的 `browser.json` → `<profile>/DevToolsActivePort`。回退端点必须通过 `/json/version` 探测**且**探测返回的浏览器 id 与文件记录一致才会被采用（陈旧文件、端口被别的 Chrome 复用都会被拒）。全程只读：不伪造 pid、不写状态文件。`/api/ego/health` 新增 `browserStateSource`，`/api/ego/spaces` 与 TUI 面板的空态判断同步换成带兜底的读取。
+- **多会话被赶进同一个共享任务空间**（#124）：`ego_space_open` 的工具描述停留在会话级空间之前，要求模型 "ALWAYS use or reuse the single 'default' space"，而默认配置下每个会话本应使用自己的 `dsh-agent-<sid8>`——模型照做就会落到所有会话共享的 `default`。现在描述按 `isolateSpaces` / `sessionScopedSpaces` 三态生成，默认配置下明确要求不要传 `'default'`，并指向 `ego_tabs` 报告的会话自己的空间名。
+
+### 测试
+- 新增 `tests/chrome-darwin.test.ts`（15 例：精确匹配 vs 前缀目录、`--type=` 子进程、SIGTERM→SIGKILL、幸存者保留锁、进程表不可读时不猜）、`tests/browser-endpoint.test.ts`（21 例：解析/陈旧端口/发现顺序/`EGO_LINUX_PROFILE`/host 兜底/`/api/ego/spaces` 空态）、`tests/space-open-description.test.ts`（4 例，真实 `apply()` 注册后断言三态描述）、`tests/stop-message.test.ts`（5 例）。
+- 全量 **536 passed / 8 skipped**；typecheck/build 通过，`lib/`、`bin/` 已重建。
+
+### 致谢
+#123 的根因证据与绕行步骤来自 @NimoXie15，#125 的进程枚举与锁语义分析来自 @yuxuan-fan。
+
 ## [0.15.3] - 2026-11-27 — DSH Desktop 0.2.3+ 侧栏鉴权修复
 
 ### 修复

@@ -26,7 +26,7 @@ import {
   stopLoginExtensionBridge,
 } from './login-extension.ts'
 
-import { captureConfig, isProcessAlive, knownWorkerState, makeEnsureWorker, noteViewportFitApplied, proxyFrom, proxyPost, readBrowserState, requestSnapshot, type EnsureWorker } from './worker-client.ts'
+import { captureConfig, isProcessAlive, knownWorkerState, makeEnsureWorker, noteViewportFitApplied, proxyFrom, proxyPost, readBrowserStateWithFallback, requestSnapshot, type EnsureWorker } from './worker-client.ts'
 import type { EgoHostStatus, EgoRemoteSurface, EgoWatchLease } from './remote.ts'
 import { clampDeviceScaleFactor, clampEmulatedViewport } from './worker/window-size.ts'
 export { proxyPost } from './worker-client.ts'
@@ -519,7 +519,9 @@ export function initCastServer(
       if (relayDisabled()) return refuseFrameRelay(res, { spaces: [], toolCallCount })
       const workerState = await knownWorkerState()
       const hasLiveWorker = workerState.pid !== null && isProcessAlive(workerState.pid)
-      if (!hasLiveWorker && !(await readBrowserState()).running) {
+      // A missing browser.json is not proof that no browser runs (#123): the
+      // fallback checks DevToolsActivePort before skipping the worker.
+      if (!hasLiveWorker && !(await readBrowserStateWithFallback()).running) {
         return sendJson(res, 200, { ok: false, spaces: [], toolCallCount, reason: 'no live agent browser', frameRelay: true })
       }
       const port = await ensureWorker()
@@ -560,7 +562,9 @@ export function initCastServer(
       const maxWidth = Number.isFinite(width) ? Math.min(640, Math.max(120, Math.round(width))) : 360
       const workerState = await knownWorkerState()
       const hasLiveWorker = workerState.pid !== null && isProcessAlive(workerState.pid)
-      if (!hasLiveWorker && !(await readBrowserState()).running) {
+      // Same #123 fallback as /api/ego/spaces: browser.json absence is not
+      // proof that no browser runs.
+      if (!hasLiveWorker && !(await readBrowserStateWithFallback()).running) {
         return sendJson(res, 200, { ok: false, reason: 'no live agent browser', frameRelay: true })
       }
       const port = await ensureWorker()

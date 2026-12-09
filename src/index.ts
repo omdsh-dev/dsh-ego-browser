@@ -46,7 +46,7 @@ import { importLoginCookiesFromExtension } from './login-extension.ts'
 import { BrowserStateStore } from './browser-state.ts'
 import { installTui } from './tui/integration.ts'
 import { installBrowserPanel } from './tui/panel.ts'
-import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserState, readTaskSpaceGroups, repairViewportFit } from './worker-client.ts'
+import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserStateWithFallback, readTaskSpaceGroups, repairViewportFit } from './worker-client.ts'
 import { safeLocatorSummary, toolCallTitle } from './tui/presentation.ts'
 import { initCastServer, markEgoToolCall, getLastEgoActivity, publishCursor } from './cast-server.ts'
 import { EGO_HELP_DOCS, isEgoHelpVisible, renderEgoHelpList } from './help.ts'
@@ -2496,7 +2496,10 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   })
   const tui = installTui(ctx, browserState)
   installBrowserPanel(ctx, cfg, browserState, tui, {
-    createTransport: () => ({ readBrowserState, readTaskSpaceGroups, ensureWorker: makeEnsureWorker(ctx, cfg, ffmpegManager), get: proxyFrom, post: proxyPost }),
+    // The TUI panel gates its tab refresh on `running`; use the same
+    // DevToolsActivePort fallback as the worker so it is not blank while
+    // Chrome runs without browser.json (#123).
+    createTransport: () => ({ readBrowserState: readBrowserStateWithFallback, readTaskSpaceGroups, ensureWorker: makeEnsureWorker(ctx, cfg, ffmpegManager), get: proxyFrom, post: proxyPost }),
     openAgentWindow: () => openAgentWindow(ctx, cfg),
   })
   cfg.onColdStartFailure = () => tui.toast('Agent Browser could not start after retrying. Run ego_doctor for details.', 'error')
@@ -3061,18 +3064,22 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'ego_space_open',
       get description() {
-        return cfg.isolateSpaces
-          ? 'Open (or reuse) an ego-lite task space in isolated sandbox mode.'
-          : "Open (or reuse) the ego-lite task space. In persistent profile mode (default), ALWAYS use or reuse the single 'default' space. Login credentials automatically persist on disk across restarts — if a page requires login, prompt user to log in manually in the opened window. DO NOT create numbered spaces like #4, #5."
+        if (cfg.isolateSpaces) return 'Open (or reuse) an ego-lite task space in isolated sandbox mode.'
+        if (cfg.sessionScopedSpaces) {
+          return "Open (or reuse) an ego-lite task space. This session already has its own task space (dsh-agent-<sid8>), which all other ego_* tools use by default — call this tool only to switch to a different space, passing its real name as reported by ego_tabs list. Do NOT pass 'default': every conversation shares it. Login credentials automatically persist on disk across restarts — if a page requires login, prompt user to log in manually in the opened window."
+        }
+        return "Open (or reuse) the ego-lite task space. In persistent profile mode, ALWAYS use or reuse the single 'default' space. Login credentials automatically persist on disk across restarts — if a page requires login, prompt user to log in manually in the opened window. DO NOT create numbered spaces like #4, #5."
       },
       parameters: {
         name: {
           type: 'string',
           required: true,
           get description() {
-            return cfg.isolateSpaces
-              ? 'Task-space name or numeric id.'
-              : "Task-space name. In persistent mode, ALWAYS specify 'default'. Reuse this single space for all browsing tasks."
+            if (cfg.isolateSpaces) return 'Task-space name or numeric id.'
+            if (cfg.sessionScopedSpaces) {
+              return "Task-space name. This session already has its own task space (dsh-agent-<sid8>), used by default by all other ego_* tools — call ego_space_open only to switch, passing the target space's real name (as reported by ego_tabs list). Do NOT pass 'default': every conversation shares it."
+            }
+            return "Task-space name. In persistent mode, ALWAYS specify 'default'. Reuse this single space for all browsing tasks."
           },
         },
       },

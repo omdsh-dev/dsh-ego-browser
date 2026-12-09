@@ -1,4 +1,4 @@
-import { fitIsCurrent, fitsToRelease, fitTarget, groupPages, initialView, isBlankPage, isPageLive, pageFit, pageSubtitle, scopeGroups, scopePages, spaceLabel, thumbKey } from './spaces-model.ts'
+import { fitIsCurrent, fitsToRelease, fitTarget, groupPages, initialView, isBlankPage, isPageLive, pageFit, pageSubtitle, scopeGroups, scopePages, spaceLabel, stillBudget, stillNeedsFetch, thumbKey } from './spaces-model.ts'
 
 /** Injected by the DSH ModuleLoader factory wrapper (tsdown banner). */
 declare function require(id: string): any
@@ -2544,6 +2544,9 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		function LivePreviewController(ctx) {
 			this.ctx = ctx
 			this.store = createSnapshotStore(this._initialState())
+			// Handed the panel's notice setter by EgoBrowserTab, so controller
+			// actions can report failures through the same toast the panel uses.
+			this.noticeSink = null
 			this.frameCache = new Map()
 			this.pageMeta = new Map()
 			this.lastList = []
@@ -2553,6 +2556,9 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			this.selectedTabId = null
 			this.zoomState = { scale: 1, tx: 0, ty: 0 }
 			this.liveCount = 0
+			// Why the panel is showing the empty state (the host's own reason,
+			// e.g. 'no live agent browser'); cleared once a list of pages lands.
+			this.emptyReason = ''
 			this.disposed = false
 			this.visible = false
 			this.clientId = 'sidebar-' + Math.random().toString(36).slice(2)
@@ -2565,7 +2571,6 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			this._maxWidthTimer = null
 			this.watchStarted = false
 			this.watchTargetId = null
-			this.watchRenewTimer = null
 			this.watchStopTimer = null
 			this.watchRequest = null
 			this.backend = 'cdp'
@@ -2626,6 +2631,12 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			this.thumbFailed = new Map()
 			this.thumbQueue = []
 			this.thumbActive = 0
+			// Still knowledge lives apart from the bitmaps: a fetched key stays
+			// after the LRU budget evicts its bitmap (M3), and a target whose
+			// route 404'd (older host without /api/ego/thumb) is never retried.
+			this.thumbDone = new Map()
+			this.thumbDead = new Set()
+			this._thumb404Notified = false
 			this._zoomHint = null
 			this._zoomHintTimer = null
 			this._pointerState = null
@@ -2641,6 +2652,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				currentTargetId: null,
 				currentSpace: null,
 				liveCount: 0,
+				emptyReason: '',
 				busy: false,
 				showLoginGuide: false,
 				captchaKind: null,
@@ -2731,6 +2743,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				s.currentTargetId = currentTargetId
 				s.currentSpace = currentSpace
 				s.liveCount = self.liveCount
+				s.emptyReason = self.emptyReason
 				s.busy = self.lastSawActive
 				s.showLoginGuide = showLogin
 				s.captchaKind = captchaKind
@@ -2793,7 +2806,6 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			if (this._maxWidthTimer) window.clearTimeout(this._maxWidthTimer)
 			this._maxWidthTimer = null
 			document.removeEventListener('visibilitychange', this.onDocumentVisibility)
-			if (this.watchRenewTimer) window.clearInterval(this.watchRenewTimer)
 			if (this.watchStopTimer) window.clearTimeout(this.watchStopTimer)
 			this._stopWatch(true)
 			this._destroyVideo()
@@ -3030,9 +3042,16 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			void (async function () {
 				try {
 					var res = await fetch(SPACES_ROUTE, { cache: 'no-store' })
-					if (self.disposed || !res.ok) { self._renderEmpty(); return }
-					var data = await res.json()
-					if (!data || data.ok !== true) { self._renderEmpty(); return }
+					// The host answers failures as JSON too ({ok:false, reason:...}),
+					// so read the body before looking at the status.
+					var data = null
+					try { data = await res.json() } catch (e) {}
+					if (self.disposed) return
+					// {ok:false, reason:'no live agent browser'} means the browser was
+					// stopped or the worker is not ready: those pages are dead, so a
+					// failed refresh drops them instead of leaving them with a green
+					// "live" dot (M4).
+					if (!res.ok || !data || data.ok !== true) { self._renderEmpty(data && data.reason); return }
 					if (typeof data.defaultSpace === 'string' || Number.isSafeInteger(data.defaultSpace)) self.defaultSpace = data.defaultSpace
 					if (typeof data.sessionScopedSpaces === 'boolean') self.sessionScopedSpaces = data.sessionScopedSpaces
 					self._applyCaptureStatus(data.capture)
@@ -3042,8 +3061,15 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				}
 			})()
 		}
-		LivePreviewController.prototype._renderEmpty = function () {
-			if (this.lastList.length === 0) this._processSpaces([])
+		LivePreviewController.prototype._renderEmpty = function (reason) {
+			// A failed refresh means the live browser is gone (stopped, idle-reaped,
+			// worker not ready): clear the stale list unconditionally — the old code
+			// only acted when the list happened to be empty, so dead pages kept a
+			// green "live" dot (M4). The host's reason rides into the empty state.
+			this.emptyReason = typeof reason === 'string' && reason ? reason : ''
+			this.pinned = null
+			this.selectedTabId = null
+			this._processSpaces([])
 		}
 		LivePreviewController.prototype._showGhost = function (payload) {
 			if (!payload || !Number.isFinite(payload.x) || !Number.isFinite(payload.y)) return
@@ -3112,6 +3138,8 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			// A page the user opened a moment ago may be missing from an older list.
 			if (this.selectedTabId !== null && !liveIds.has(this.selectedTabId) && Date.now() - this.selectedAt > SELECT_GRACE_MS) this.selectedTabId = null
 			this.liveCount = this.lastList.length
+			// A live list says the browser is back: drop a stale "gone" reason.
+			if (this.liveCount > 0) this.emptyReason = ''
 			this._recompute()
 		}
 		// Open the pull streams UNLESS the frame relay is disabled. The host
@@ -3302,12 +3330,26 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		}
 		LivePreviewController.prototype.closeTab = function (targetId) {
 			var self = this
-			void (async function () {
+			return (async function () {
+				var parsed = null
 				try {
-					await fetchEgo(EGO_CLOSE_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ targetId: targetId }) })
-				} catch (e) {}
+					var res = await fetchEgo(EGO_CLOSE_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ targetId: targetId }) })
+					try { parsed = await res.json() } catch (e) {}
+					if (!res.ok || !parsed || parsed.ok !== true) {
+						// A failed close used to vanish silently; say so through the
+						// same notice channel the panel actions use.
+						self._notice((parsed && parsed.error) || wt('actionFailed'))
+						return { ok: false }
+					}
+				} catch (e) {
+					self._notice(wt('actionFailed'))
+					return { ok: false }
+				}
+				// Only a confirmed close clears the selection: the panel must not
+				// drop a page it failed to close.
 				if (self.selectedTabId === targetId) { self.selectedTabId = null; self.pinned = null }
 				self.refresh()
+				return { ok: true }
 			})()
 		}
 		LivePreviewController.prototype.toggleHistory = function () {
@@ -3316,6 +3358,13 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		}
 
 		// ── Page overview ────────────────────────────────────────────────────
+		// Controller-side actions (closeTab, a 404ing thumb route) report through
+		// the same notice channel as the panel actions: EgoBrowserTab hands this
+		// the component's setter via `noticeSink`.
+		LivePreviewController.prototype._notice = function (text) {
+			if (this.disposed || !this.noticeSink) return
+			try { this.noticeSink(text) } catch (e) {}
+		}
 		// A card click shows that page live and hands the card's rect to the panel so
 		// the stage can grow out of it. `opts.fit` (the expand control) also lays the
 		// page out at the panel's own size once the live view has measured its stage.
@@ -3486,12 +3535,18 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				var page = wanted[i]
 				if (!page || page.targetId === this.currentActiveId) continue
 				if (!page.url || page.url === 'about:blank') continue
-				var key = thumbKey(page) + '\u0000' + this.thumbWidth
-				var have = this.thumbs.get(page.targetId)
-				if (have && have.key === key) continue
-				if (this.thumbPending.get(page.targetId) === key) continue
-				var failed = this.thumbFailed.get(page.targetId)
-				if (failed && failed.key === key && Date.now() - failed.at < THUMB_RETRY_MS) continue
+				// A target whose thumb route 404'd (older host) is never retried.
+				if (this.thumbDead.has(page.targetId)) continue
+				var key = thumbKey(page)
+				// A still fetched for this exact page counts even after the LRU
+				// budget evicted its bitmap: re-requesting it would evict another
+				// and loop forever (M3). The whole decision lives in
+				// stillNeedsFetch (spaces-model.ts).
+				if (!stillNeedsFetch({
+					fetchedKey: this.thumbDone.get(page.targetId),
+					pendingKey: this.thumbPending.get(page.targetId),
+					failed: this.thumbFailed.get(page.targetId),
+				}, key, Date.now(), THUMB_RETRY_MS)) continue
 				this.thumbPending.set(page.targetId, key)
 				this.thumbQueue.push({ targetId: page.targetId, key: key, width: this.thumbWidth })
 			}
@@ -3521,7 +3576,11 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			var timer = window.setTimeout(function () { if (abort) abort.abort() }, THUMB_TIMEOUT_MS)
 			return fetchEgo(THUMB_ROUTE + '?targetId=' + encodeURIComponent(job.targetId) + '&w=' + job.width, { cache: 'no-store', signal: abort ? abort.signal : undefined })
 				.then(function (res) {
-					if (!res.ok || !/^image\//.test(res.headers.get('content-type') || '')) throw new Error('no thumbnail')
+					if (!res.ok || !/^image\//.test(res.headers.get('content-type') || '')) {
+						var err = new Error('no thumbnail') as any
+						err.status = res.status
+						throw err
+					}
 					return res.blob()
 				})
 				.then(function (blob) {
@@ -3531,7 +3590,12 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 					self.thumbs.delete(job.targetId)
 					self.thumbs.set(job.targetId, { key: job.key, url: URL.createObjectURL(blob) })
 					if (previous) self._revokeLater(previous.url)
-					while (self.thumbs.size > THUMB_MAX) {
+					self.thumbDone.set(job.targetId, job.key)
+					// The LRU budget grows with the live page count (M3): evicting
+					// a still-live page would make _ensureThumbs request it again
+					// immediately and loop.
+					var budget = stillBudget(self.lastList.length, THUMB_MAX)
+					while (self.thumbs.size > budget) {
 						var oldest = self.thumbs.keys().next().value
 						self._revokeLater(self.thumbs.get(oldest).url)
 						self.thumbs.delete(oldest)
@@ -3540,7 +3604,17 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 					self._rebuildThumbsObj()
 					self._recompute()
 				})
-				.catch(function () { self.thumbFailed.set(job.targetId, { key: job.key, at: Date.now() }) })
+				.catch(function (err) {
+					if (err && err.status === 404) {
+						// Older hosts have no /api/ego/thumb: retrying this target
+						// every THUMB_RETRY_MS would 404 forever, so give up on it
+						// and say what to do, once.
+						self.thumbDead.add(job.targetId)
+						if (!self._thumb404Notified) { self._thumb404Notified = true; self._notice(wt('sizeApiOutdated')) }
+					} else {
+						self.thumbFailed.set(job.targetId, { key: job.key, at: Date.now() })
+					}
+				})
 				.then(function () {
 					window.clearTimeout(timer)
 					if (self.thumbPending.get(job.targetId) === job.key) self.thumbPending.delete(job.targetId)
@@ -3556,7 +3630,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			window.setTimeout(function () { try { URL.revokeObjectURL(url) } catch (e) {} }, 1500)
 		}
 		LivePreviewController.prototype._pruneThumbs = function () {
-			if (this.thumbs.size === 0 && this.thumbPending.size === 0 && this.thumbFailed.size === 0) return
+			if (this.thumbs.size === 0 && this.thumbPending.size === 0 && this.thumbFailed.size === 0 && this.thumbDone.size === 0 && this.thumbDead.size === 0) return
 			var live = new Set(this.lastList.map(function (p) { return p.targetId }))
 			var self = this
 			var changed = false
@@ -3568,6 +3642,10 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			})
 			this.thumbPending.forEach(function (_, id) { if (!live.has(id)) self.thumbPending.delete(id) })
 			this.thumbFailed.forEach(function (_, id) { if (!live.has(id)) self.thumbFailed.delete(id) })
+			// Fetch knowledge is pruned with the pages: a page that comes back
+			// is a new target and may be tried again (a 404ed route included).
+			this.thumbDone.forEach(function (_, id) { if (!live.has(id)) self.thumbDone.delete(id) })
+			this.thumbDead.forEach(function (id) { if (!live.has(id)) self.thumbDead.delete(id) })
 			if (changed) this._rebuildThumbsObj()
 		}
 		LivePreviewController.prototype._disposeThumbs = function () {
@@ -3575,6 +3653,8 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			this.thumbs.clear()
 			this.thumbPending.clear()
 			this.thumbFailed.clear()
+			this.thumbDone.clear()
+			this.thumbDead.clear()
 			this.thumbQueue = []
 			this.thumbsObj = {}
 		}
@@ -3824,6 +3904,17 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			var chromeUiState = React.useState({ busy: false, message: '', code: '', expiresAt: 0 })
 			var chromeUi = chromeUiState[0]
 			var setChromeUi = chromeUiState[1]
+			// The login-import poller is started from a click and reschedules
+			// itself; its timer and liveness flag live in a ref so this unmount
+			// cleanup (owned by the chromeUi block) can stop the loop instead of
+			// polling a dead panel forever.
+			var importPollRef = React.useRef(null)
+			React.useEffect(function () {
+				return function () {
+					var poll = importPollRef.current
+					if (poll) { poll.active = false; if (poll.timer !== null) window.clearTimeout(poll.timer); importPollRef.current = null }
+				}
+			}, [])
 			var pairOpenState = React.useState(false)
 			var pairOpen = pairOpenState[0]
 			var setPairOpen = pairOpenState[1]
@@ -3886,13 +3977,26 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 					.then(function (json) {
 						if (!json || json.ok !== true || !json.jobId) throw new Error((json && json.error) || '无法启动导入')
 						var jobId = json.jobId
+						// One poller at a time: a new import supersedes the previous loop.
+						var prevPoll = importPollRef.current
+						if (prevPoll) { prevPoll.active = false; if (prevPoll.timer !== null) window.clearTimeout(prevPoll.timer) }
+						var poll = { active: true, timer: null }
+						importPollRef.current = poll
 						var started = Date.now()
+						var scheduleTick = function (ms) {
+							if (importPollRef.current !== poll || !poll.active) return
+							poll.timer = window.setTimeout(tick, ms)
+						}
 						var tick = function () {
+							if (importPollRef.current !== poll || !poll.active) return
 							fetchEgo('/api/ego/login-extension/status?id=' + encodeURIComponent(jobId), { cache: 'no-store' })
 								.then(function (r) { return r.json() })
 								.then(function (status) {
+									if (importPollRef.current !== poll || !poll.active) return
 									if (status && status.state === 'done' && status.report) {
 										var report = status.report
+										poll.active = false
+										if (importPollRef.current === poll) importPollRef.current = null
 										// The import wrote cookies into the agent browser's
 										// profile: refresh the host snapshot so the panel
 										// reflects it without another user action.
@@ -3907,14 +4011,16 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 											}
 										})
 									} else if (Date.now() - started > 125000) {
+										poll.active = false
+										if (importPollRef.current === poll) importPollRef.current = null
 										setChromeUi(function (prev) { return { ...prev, busy: false, message: wt('chromeLoginTimeout') } })
 									} else {
-										window.setTimeout(tick, 800)
+										scheduleTick(800)
 									}
 								})
-								.catch(function () { window.setTimeout(tick, 1200) })
+								.catch(function () { scheduleTick(1200) })
 						}
-						window.setTimeout(tick, 500)
+						scheduleTick(500)
 					})
 					.catch(function (err) { setChromeUi(function (prev) { return { ...prev, busy: false, message: String((err && err.message) || err) } }) })
 			}
@@ -3930,6 +4036,13 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			var noticeState = React.useState('')
 			var sizeNotice = noticeState[0]
 			var setSizeNotice = noticeState[1]
+			// Controller-side actions (closeTab, a 404ing thumb route) report
+			// through this same notice channel; hand the controller the setter
+			// for the life of the mount.
+			React.useEffect(function () {
+				controller.noticeSink = setSizeNotice
+				return function () { if (controller.noticeSink === setSizeNotice) controller.noticeSink = null }
+			}, [controller, setSizeNotice])
 			var menuRef = React.useRef(null)
 			var menuBtnRef = React.useRef(null)
 			var fitRef = React.useRef(null)
@@ -4712,7 +4825,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				body = h('div', { className: 'dsh-ego-side-body' },
 					h('div', { className: 'dsh-ego-side-empty' },
 						h('div', { className: 'dsh-ego-side-empty-title' }, state.relayDisabled ? wt('relayDisabledTitle') : wt('noActivePages')),
-						h('div', { className: 'dsh-ego-side-empty-hint' }, state.relayDisabled ? wt('relayDisabledBody') : wt('noActiveHint'))
+						h('div', { className: 'dsh-ego-side-empty-hint' }, state.relayDisabled ? wt('relayDisabledBody') : state.emptyReason ? state.emptyReason : wt('noActiveHint'))
 					)
 				)
 			} else {
@@ -5296,13 +5409,6 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				try { disposeType() } catch (e) {}
 				styleEl.remove()
 			}
-		}
-
-
-		function escapeHtml(s) {
-			return String(s).replace(/[&<>"']/g, (c) => ({
-				'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-			}[c]))
 		}
 
 

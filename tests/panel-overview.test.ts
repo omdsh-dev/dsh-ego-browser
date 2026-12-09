@@ -215,8 +215,11 @@ describe("tab list", () => {
     expect(compact).toBeGreaterThan(0);
     expect(wide).toBeGreaterThan(compact);
     expect(wide).toBeLessThanOrEqual(ceiling);
-    // the width is part of the key, so going between the list and the grid fetches again instead of reusing a small still
-    expect(client).toContain("var key = thumbKey(page) + '\\u0000' + this.thumbWidth");
+    // the width is NOT part of the key: toggling between the list and the
+    // grid reuses the still at hand (a wide still downscales fine in the
+    // small grid) instead of re-requesting every page
+    expect(client).toContain("var key = thumbKey(page)");
+    expect(client).not.toContain("thumbKey(page) + '\\u0000' + this.thumbWidth");
     // the all-pages grid is small cards, so it never asks for the sharp ones
     expect(client).toContain("var wideThumbs = state.view !== 'grid'");
     expect(client).toContain("controller.setThumbWidth(wideThumbs ? THUMB_WIDTH_STACK : THUMB_WIDTH)");

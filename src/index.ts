@@ -141,6 +141,31 @@ export const LITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'ego_screenshot',
 ])
 /**
+ * Always-on core for `toolProfile=auto` (issue #119): the cheapest browsing
+ * loop, so a browser-free session pays ~8 tool definitions instead of ~37.
+ * The remaining 29 tools register behind a `when` predicate (see apply())
+ * that admits them once the session has touched the browser — the first
+ * ego_* call, or an agent browser already running at mount — and stays true
+ * for the rest of the session so the resolved tool set never thrashes the
+ * prompt cache.
+ */
+export const AUTO_CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'ego_status',
+  'ego_help',
+  'ego_doctor',
+  'ego_navigate',
+  'ego_snapshot',
+  'ego_click',
+  'ego_fill',
+  'ego_screenshot',
+])
+/**
+ * Appended to the core-tool descriptions in `auto` so the model knows the
+ * rest of the surface exists without paying for its definitions.
+ */
+export const AUTO_ACTIVATION_NOTE =
+  '\n\n[toolProfile=auto] Calling this tool (or any other ego_* tool, or ego_help) enables all remaining browser tools for the rest of this session.'
+/**
  * Ref-based actions that may opt into the snapshot generation guard. Passing
  * no snapshotId preserves the historical behavior for old callers.
  */
@@ -1004,8 +1029,8 @@ interface EgoRuntimeConfig {
   targetTracker: TargetTracker
   /** True = each DSH session gets its own task space. */
   readonly sessionScopedSpaces: boolean
-  /** Registered tool surface: full (default) or lite. */
-  readonly toolProfile: 'full' | 'lite'
+  /** Registered tool surface: full (default), lite, or auto (lazy long tail). */
+  readonly toolProfile: 'full' | 'lite' | 'auto'
   readonly defaultSpace: string | number
   maxOutputBytes: number
   graceMs: number
@@ -2517,11 +2542,32 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
       throw error
     }
   }
+  // #119 `toolProfile=auto`: the long tail (29 tools) registers with a `when`
+  // predicate the host re-evaluates before every model step (DSH 0.2.x
+  // `tools.register(definition, { when })`), so the injected surface stays the
+  // 8-tool core until this mount has touched the browser. The flag flips once
+  // — first ego_* call (set in the reg wrapper below), or an agent browser
+  // already running at mount (best-effort async state read) — and never back:
+  // re-arming on every idle turn would thrash the prompt cache. State lives in
+  // this mount's closure, not a module global shared across sessions.
+  let autoToolsActivated = false
+  if (cfg.toolProfile === 'auto') {
+    void readBrowserStateWithFallback()
+      .then((state) => { if (state.running) autoToolsActivated = true })
+      .catch(() => { /* the state read is best-effort; the first call also activates */ })
+  }
   const reg = (tool: ToolHandle): void => {
-    // `toolProfile=lite` is a registration-time subset. Keep it in this one
-    // wrapper so every existing register* function and replay spec remains
-    // unchanged; switching back to full takes effect on the next plugin mount.
+    // `toolProfile` is a registration-time subset. Keep it in this one wrapper
+    // so every existing register* function and replay spec remains unchanged;
+    // switching profiles takes effect on the next plugin mount.
     if (cfg.toolProfile === 'lite' && !LITE_TOOL_NAMES.has(tool.name)) return
+    // auto: everything outside the 8-tool core is admitted per-step behind a
+    // `when` predicate (activated as above); the core descriptions carry the
+    // activation hint so the model knows the rest exists.
+    const autoLazy = cfg.toolProfile === 'auto' && !AUTO_CORE_TOOL_NAMES.has(tool.name)
+    if (cfg.toolProfile === 'auto' && !autoLazy) {
+      tool.description = `${tool.description}${AUTO_ACTIVATION_NOTE}`
+    }
     // One wrapper for every ego_* tool: record that this process/session has
     // used the browser (the native rules prompt turns on after this), then add
     // the observation wrapper for the standalone tools that skip the browser
@@ -2529,13 +2575,17 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     const execute = tool.execute
     tool.execute = (args, exec) => {
       noteEgoToolUse(callingSessionId(exec as ToolExec | undefined))
+      // First ego_* call activates the auto long tail; the next model step's
+      // tool resolution admits the extras. Idempotent, and a no-op for the
+      // full/lite profiles (the flag is never read there).
+      autoToolsActivated = true
       return execute(args, exec)
     }
     if (['ego_cli', 'ego_script', 'ego_help', 'ego_doctor'].includes(tool.name)) {
       const noted = tool.execute
       tool.execute = (args, exec) => observeEgoTool(cfg, tool.name, args as Record<string, unknown>, () => noted(args, exec))
     }
-    const dispose = ctx.tools.register(tool) as unknown as () => void
+    const dispose = ctx.tools.register(tool, autoLazy ? { when: () => autoToolsActivated } : undefined) as unknown as () => void
     // Cordis lifecycle: unregister the tool when the plugin unmounts.
     ctx.effect?.(() => dispose)
   }

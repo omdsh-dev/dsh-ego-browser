@@ -58,7 +58,8 @@ export interface ToolExec {
 export type ToolExecute = (args: Record<string, unknown>, exec: ToolExec) => Promise<unknown> | unknown
 
 export interface ToolRegistrar {
-  register(tool: unknown): unknown
+  /** DSH 0.2.x: `options.when` is an optional step-time activation predicate. */
+  register(tool: unknown, options?: { when?: (context: unknown) => boolean | Promise<boolean> }): unknown
 }
 
 export interface LoggerLike {
@@ -152,8 +153,8 @@ export interface ResolvedConfig {
   isolateSpaces: boolean
   /** True = each DSH session gets its own task space; false = one shared space. */
   sessionScopedSpaces: boolean
-  /** Tool surface: full (default) or a compact lite profile. */
-  toolProfile: 'full' | 'lite'
+  /** Tool surface: full (default), a compact lite profile, or auto (lazy long tail). */
+  toolProfile: 'full' | 'lite' | 'auto'
   /** Minutes without an ego_* call before the backing browser is auto-stopped. 0 = off. */
   idleTimeoutMin: number
   /** True = the live frame relay (ego-cast worker + cast routes) is turned off entirely. */

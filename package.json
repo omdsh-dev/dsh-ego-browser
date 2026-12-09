@@ -17,12 +17,16 @@
     "runtime/",
     "extension/",
     "assets/",
+    "ui/",
     "cordis.patch.yml",
     "dsh-plugin.json",
     "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",
     "!**/*.map"
   ],
+  "dsBot": {
+    "ui": "./ui/dsbot.mjs"
+  },
   "dsh": {
     "engines": {
       "dsh": ">=0.1.2-rc.1"

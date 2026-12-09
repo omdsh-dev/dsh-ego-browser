@@ -1,4 +1,5 @@
 import type { CdpClient } from './cdp-client.ts'
+import type { FitHolder } from './viewport-fit.ts'
 
 interface Session {
   targetId: string
@@ -145,12 +146,36 @@ interface CurrentCapture {
   maxWidth: number
 }
 
+/**
+ * Runs `task` with the page's other screenshot/emulation work held back (see `CdpCaptureBackendOptions.runExclusive`).
+ * The task is told which session holds the page's fit override (see `ViewportFitRegistry.exclusive`), so a picture
+ * that must clip can be taken on the holder session, where the clip's emulation write-back cannot drop the fit.
+ */
+export type RunExclusive = <T>(targetId: string, task: (holder: FitHolder | undefined) => Promise<T>) => Promise<T>
+
+const runAtOnce: RunExclusive = (_targetId, task) => task(undefined)
+
+/** What to do with a screencast frame of `size` CSS px (the frame's own `deviceWidth` x `deviceHeight`). */
+export type JudgeFrame = (targetId: string, size: { width: number; height: number }) => 'show' | 'hold'
+
+const showEverything: JudgeFrame = () => 'show'
+
 export interface CdpCaptureBackendOptions {
   cdp: CdpClient
   sessions: TargetSessions
   getConfig: () => CdpConfig
   onStatus: (status: Record<string, unknown>) => void
   onJpegFrame: (frame: JpegFrame) => void
+  /**
+   * Serialises the idle-page picture (backstop and `refresh`) with the other work on the same page that
+   * touches its device emulation: thumbnails and viewport-fit apply/clear. A plain screenshot started
+   * while a clipped one of the same session is still running remembers the clipped one's temporary
+   * emulation and writes it back when it ends, which can be after a fit was applied in between and so
+   * undoes the fit. Defaults to running the picture at once.
+   */
+  runExclusive?: RunExclusive
+  /** Asked about every screencast frame; `hold` drops a stale one (still acknowledged). Must not throw. */
+  judgeFrame?: JudgeFrame
   now?: () => number
   setTimer?: (fn: () => void, ms: number) => NodeJS.Timeout
   clearTimer?: (timer: NodeJS.Timeout) => void
@@ -162,6 +187,8 @@ export class CdpCaptureBackend {
   getConfig: () => CdpConfig
   onStatus: (status: Record<string, unknown>) => void
   onJpegFrame: (frame: JpegFrame) => void
+  runExclusive: RunExclusive
+  judgeFrame: JudgeFrame
   now: () => number
   setTimer: (fn: () => void, ms: number) => NodeJS.Timeout
   clearTimer: (timer: NodeJS.Timeout) => void
@@ -181,12 +208,14 @@ export class CdpCaptureBackend {
   offFrame: (() => void) | null
   offDestroyed: (() => void) | null
 
-  constructor({ cdp, sessions, getConfig, onStatus, onJpegFrame, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }: CdpCaptureBackendOptions) {
+  constructor({ cdp, sessions, getConfig, onStatus, onJpegFrame, runExclusive = runAtOnce, judgeFrame = showEverything, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }: CdpCaptureBackendOptions) {
     this.cdp = cdp
     this.sessions = sessions
     this.getConfig = getConfig
     this.onStatus = onStatus
     this.onJpegFrame = onJpegFrame
+    this.runExclusive = runExclusive
+    this.judgeFrame = judgeFrame
     this.now = now
     this.setTimer = setTimer
     this.clearTimer = clearTimer
@@ -308,7 +337,13 @@ export class CdpCaptureBackend {
       })
     }
     if (!params.data) return
-    const metadata = (params.metadata || {}) as { visibleViewportWidth?: number; visibleViewportHeight?: number }
+    const metadata = (params.metadata || {}) as { visibleViewportWidth?: number; visibleViewportHeight?: number; deviceWidth?: number; deviceHeight?: number }
+    // A stale picture never replaces a pending good one, and does not count as the page painting.
+    if (Number.isFinite(metadata.deviceWidth) && Number.isFinite(metadata.deviceHeight)
+      && this.judgeFrame(current.targetId, { width: metadata.deviceWidth!, height: metadata.deviceHeight! }) === 'hold') {
+      this.metrics.droppedFrames += 1
+      return
+    }
     const session = this.sessions.get(current.targetId)
     if (session) {
       if (Number.isFinite(metadata.visibleViewportWidth)) session.viewportW = metadata.visibleViewportWidth!
@@ -360,6 +395,58 @@ export class CdpCaptureBackend {
     }, 1000)
   }
 
+  /**
+   * Take one picture of the watched page right now and publish it as a frame. The screencast stays
+   * silent on a page that does not repaint, so after the page changed size without painting (a fit
+   * applied or cleared) the panel would otherwise keep the old picture until the backstop fires.
+   * A no-op when nothing is being watched.
+   */
+  async refresh(): Promise<void> {
+    const current = this.current
+    if (current) await this.#captureFrame(current)
+  }
+
+  async #captureFrame(current: CurrentCapture): Promise<void> {
+    await this.runExclusive(current.targetId, async (holder) => {
+      // Waiting for the page's turn can outlast the capture: nothing to publish for a watch that ended.
+      if (this.current !== current) return
+      const session = await this.sessions.updateViewport(current.targetId)
+      // The frame must honour `current.maxWidth` (panel width, capped by cdpMaxWidth): a page wider
+      // than that comes back clipped, exactly like /api/snapshot's thumbnails (snapshot.ts clips with
+      // `scale = Math.min(1, maxWidth / viewport.width) / devicePixelRatio`). For a fitted page the
+      // clip runs on the session that holds the fit — inside this runExclusive queue, so it can never
+      // overlap the fit's apply/clear — and the scale is divided by the fit's device scale factor,
+      // the same compensation snapshot.ts makes, so the output stays maxWidth wide and the clip's
+      // emulation write-back preserves the override it is running under. For an unfitted page the
+      // runtime launches Chrome at a device scale factor of 1, so no compensation is needed.
+      //
+      // Residual risk, shared with /api/snapshot (which already ships): a clipped screenshot can
+      // still overlap one from another process — the agent's own ego_screenshot — and two of those,
+      // on any two sessions, can leave the page stuck at a temporary size until reloaded. Nothing in
+      // this process can prevent that; ViewportFitRegistry.repair re-applies drifted fits afterwards.
+      //
+      // A page that already fits inside maxWidth is NOT clipped: for it a plain screenshot touches
+      // no emulation at all and stays safe next to any other session's work. (A clipped screenshot
+      // with any scale other than 1 rewrites the page's device emulation while it runs and writes
+      // back what it saw when it started; on the SAME session a plain one started during it is not
+      // safe either — hence the queue around all of this.)
+      const vw = session.viewportW
+      const vh = session.viewportH
+      const clip = vw !== null && vh !== null && vw > 0 && vh > 0 && vw > current.maxWidth
+        ? { x: 0, y: 0, width: vw, height: vh, scale: Math.min(1, current.maxWidth / vw) / (holder?.deviceScaleFactor ?? 1) }
+        : undefined
+      const result = await this.cdp.call('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: this.getConfig().cdpQuality,
+        captureBeyondViewport: false,
+        ...(clip ? { clip } : {}),
+      }, clip ? (holder?.sessionId ?? current.sessionId) : current.sessionId) as { data?: string }
+      if (result.data && this.current === current) {
+        this.onJpegFrame({ targetId: current.targetId, data: result.data, vw: session.viewportW, vh: session.viewportH, ts: this.now(), backstop: true })
+      }
+    })
+  }
+
   #scheduleBackstop(): void {    this.clearTimer(this.backstopTimer!)
     const interval = this.getConfig().cdpBackstopIntervalMs
     this.backstopTimer = this.setTimer(async () => {
@@ -367,16 +454,7 @@ export class CdpCaptureBackend {
       if (!current) return
       if (this.now() - current.lastFrameAt >= interval) {
         try {
-          const session = await this.sessions.updateViewport(current.targetId)
-          const maxWidth = this.current?.maxWidth ?? this.getConfig().cdpMaxWidth
-          const scale = session.viewportW! > maxWidth ? maxWidth / session.viewportW! : 1
-          const result = await this.cdp.call('Page.captureScreenshot', {
-            format: 'jpeg',
-            quality: this.getConfig().cdpQuality,
-            captureBeyondViewport: false,
-            ...(session.viewportW && session.viewportH ? { clip: { x: 0, y: 0, width: session.viewportW, height: session.viewportH, scale } } : {}),
-          }, current.sessionId) as { data?: string }
-          if (result.data) this.onJpegFrame({ targetId: current.targetId, data: result.data, vw: session.viewportW, vh: session.viewportH, ts: this.now(), backstop: true })
+          await this.#captureFrame(current)
         } catch { /* ignore */ }
       }
       this.#scheduleBackstop()

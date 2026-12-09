@@ -37,7 +37,7 @@ const ALLOWED_KEYS = new Set<string>([
   'isolateSpaces', 'idleTimeoutMin', 'disableFrameRelay',
   'toolProfile',
   'residentExecutor', 'residentIdleMin',
-  'chromePath', 'useMockKeychain', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
+  'chromePath', 'useMockKeychain', 'headless', 'captureBackend', 'streamProfile', 'cdpFps', 'cdpQuality',
   'cdpMaxWidth', 'cdpBackstopIntervalMs', 'ffmpegFps', 'ffmpegMaxWidth', 'ffmpegBitrateKbps',
   'ffmpegEncoder', 'ffmpegPath', 'githubMirror', 'egoCliArgs', 'chromeArgs',
 ])

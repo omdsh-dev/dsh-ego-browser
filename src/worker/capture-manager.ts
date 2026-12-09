@@ -12,6 +12,8 @@ export interface CaptureStatus {
 export interface CaptureBackend {
   start(opts: { targetId: string; generation: number; maxWidth?: number }): Promise<void>
   stop(reason: string): Promise<void>
+  /** Publish a fresh picture of the watched page now, for backends that can (CDP). */
+  refresh?(): Promise<void>
   dispose?(): void | Promise<void>
 }
 
@@ -119,6 +121,16 @@ export class CaptureManager {
       }, this.idleGraceMs)
     }
     return this.status()
+  }
+
+  /**
+   * Ask the running backend for a fresh picture when it is watching `targetId`. For a page that
+   * changed size without repainting, which the screencast would not report for seconds. No-op
+   * otherwise; never rejects (a missed refresh costs nothing the next frame would not repair).
+   */
+  async refresh(targetId: string): Promise<void> {
+    if (this.targetId !== targetId) return
+    try { await this.backend?.refresh?.() } catch { /* best effort */ }
   }
 
   async updateConfig(): Promise<void | Record<string, unknown>> {

@@ -96,6 +96,22 @@ Windows FFmpeg 后端必须走 `Browser.getWindowForTarget` + Win32 顶层窗口
 
 FFmpeg 二进制不属于 worker 生命周期。宿主 `FfmpegInstallationManager` 按自定义路径、PATH、托管缓存的顺序检测，并把最终 `ffmpegResolvedPath` 作为运行态配置传给 worker。托管下载必须固定 manifest 和 SHA-256，临时目录完成校验/解压/探测后才能原子发布；CDP 路径不得触发下载。
 
+**观察窗「适配侧栏」`POST /api/ego/viewport`**：用 `Emulation.setDeviceMetricsOverride`（不是 `Browser.setWindowBounds`——Chrome 不会把窗口缩到约 500px 以下）。body 为 `{ targetId?, width, height, deviceScaleFactor? }` 应用，或 `{ targetId?, clear: true }` 清除；host 先校验并钳制（宽高取整并限制在 240×160 至 3840×2160，`deviceScaleFactor` 限制在 1–3 并保留两位小数）再转发 worker `/api/viewport`。覆盖只在持有它的 CDP session 上有效，所以 worker 对每个已适配 target 专门保留**一个** flat session（`src/worker/viewport-fit.ts` 的 `ViewportFitRegistry`，CDP 通过注入的 `call`/`on` 访问，可脱离浏览器单测），`clear` 或 detach 即还原，无需记住旧尺寸。已适配页面在 `/api/spaces` 与 SSE `spaces` 里带 `fit: { width, height, deviceScaleFactor }`（未适配则无此键）；观察窗消失超过 5 分钟且没有任何请求时，worker 会自动清除所有适配，避免 agent 浏览器停在侧栏宽度。
+
+**带 `clip` 的 `Page.captureScreenshot` 会破坏页面的设备仿真**（Chrome 158 实测）：`clip.scale ≠ 1` 的截图在运行期间会临时改写页面的设备仿真，结束时写回它「开始时看到的状态」。后果有三层：(1) 在持有适配的 session 之外的 session 上截图，会把适配的 `deviceScaleFactor` 重置为 1；(2) 与 apply/clear 重叠，会让新覆盖丢失，或让刚清除的覆盖「复活」；(3) 两个来自不同 session 的带 clip 截图（至少一个 `scale ≠ 1`）在时间上重叠，页面视口会永久停在其中一个的临时尺寸（1280×813 的页面停在 960×610，侧栏 400×700 的停在 200×350），**不需要任何适配就会发生**。陷入 (2)(3) 之后再 apply 或 clear 都无法恢复（clear 只会回到那个尺寸），只有重新载入、导航（例如 `ego_navigate` 到当前 URL）或真实窗口尺寸变化（`Browser.setWindowBounds`）能恢复。不带 `clip` 的截图与 apply、clear 重叠（各 36 次），或与**另一个** session 上带 clip 的截图重叠（56 次），都无此副作用；但在**同一个** session 上，一张普通截图若在带 clip 截图进行期间启动，会把对方的临时仿真当成「开始时的状态」记下来，自己结束时写回——这之间若 apply 了适配，适配就被抹掉（实测 8 次里丢 7 次、6 次、1 次，取决于启动时机；不同 session 上 24 次全部正常）。
+
+据此 worker 的规则是：**产出观察窗画面的路径不带 `clip`，并与同一页面上其他动仿真的操作排成一条队**。CDP 后端的 backstop 与适配后的补拍（`CdpCaptureBackend.refresh`）都是普通截图（帧宽是 Chrome 自己的像素宽；运行时以 `--force-device-scale-factor=1` 启动，所以就是 CSS 宽度，`vw`/`vh` 也是 CSS 像素），这顺带消除了「静止页面每 3 秒一张带 clip 的 backstop 截图，与 agent 的 `ego_screenshot`（clip，scale 为 1/dpr）重叠」这个原本就存在的风险。它们通过 `runExclusive` 进入 `ViewportFitRegistry.exclusive` 的串行队列，与同一页面的缩略图、apply/clear 互不重叠——这是为了避开上面「同一 session」的情形（缩略图和 backstop 在未适配页面上共用 worker 的控制 session）。`/api/snapshot`（缩略图必须缩小，没有别的办法）仍然带 clip，同样走这条队列，并且在已适配页面上改用持有适配的 session 截图，clip 的 `scale` 再除以该 session 的 `deviceScaleFactor`（那个 session 出图按设备像素，除后仍是 CSS 宽度）。
+
+worker 管不到 agent 一侧的 `ego_screenshot`（执行器自己的 session，带 clip）：它会把已适配页面的 DPR 重置为 1，甚至让适配整个丢失，而 worker 登记表里这个适配还在。所以只要面板应用过适配，host 在每次 ego_* 脚本结束后（`runWithStaleSpaceRetry` 的 `finally`）会 fire-and-forget 地调用 worker 的 `POST /api/viewport/repair`（只在 host 与 worker 之间，不是 `/api/ego/*` 对外路由；没应用过适配时不发任何请求，worker 回报没有适配或已不在时 host 随即停手；该路由不算「观察窗仍在」，不会推迟 5 分钟自动清除）。worker 用 `Runtime.evaluate` 读页面的 `[innerWidth, innerHeight, devicePixelRatio]`，与登记的适配不符就在持有适配的 session 上重发——Chromium 会忽略与 session 已持有值完全相同的 set，所以先发宽度 +1 的再发真实值——120 ms 后复核，仍不符说明别的东西（页面脚本、浏览器缩放）可能在改视口，这个页面 30 秒内不再尝试（重新 apply 则立即恢复）。实测 `page.info`/`evaluate`/`snapshot`/`screenshot`（含一次脚本里连拍三张）以及带 `Emulation.setDeviceMetricsOverride` 的前导脚本之后，适配都在几十毫秒内恢复，之后 clear 仍能还原。
+
+修复只覆盖**已适配**页面的漂移。缩略图与 agent 的带 clip 截图在几十毫秒内重叠（(3)），或 agent 的截图与 clear 重叠让清除丢失，页面会停在临时尺寸，没有任何仿真命令能救回来。根治需要缩略图也不用 clip（例如 worker 内自行缩小 PNG），这是后续工作。
+
+`apply`/`clear` 应答后 Chrome 还要几十毫秒才把新视口交给渲染进程，而静止页面不会产生 screencast 帧，所以 worker 在 150 ms 防抖后主动补拍一帧并重发 `spaces`（`CaptureManager.refresh` → `CdpCaptureBackend.refresh`，`src/worker/settle.ts` 做按 target 的防抖）。
+
+**手动释放 `POST /api/ego/release`**：与空闲回收共用同一个 `stopAgentBrowser`（`ego-browser --stop` 加 pid 确认），未运行返回 `{ ok: true, stopped: false }`，成功 `{ ok: true, stopped: true }`，失败 502。不动 worker 与 resident 执行器：下一次 `ego_*` 调用按冷启动路径重启浏览器。
+
+**`POST /api/ego/open-window`** 可带可选 `sessionId`（1–200 字符，其他一律忽略）：开启会话级空间时页面落在该会话自己的 `dsh-agent-<sid8>` 空间，而不是共享的 `dsh-agent`。
+
 **改动需重启 worker**（DSH 的 cast-server 检测到 worker 死后会重启，或手动重启）。
 worker 与 lib/index.js 的探针逻辑（humanCheck）是两份相似实现——改动一处要同步另一处，
 或后续抽公共文件（当前为规避跨运行时 import 风险保持两份）。

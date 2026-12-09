@@ -11,7 +11,7 @@ describe("dual capture config", () => {
       toolProfile: "full",
       residentExecutor: false, residentIdleMin: 30, tuiAutoOpenPanel: false, rulesPrompt: true,
       viewportWidth: 0, viewportHeight: 0, deviceScaleFactor: 0,
-      useMockKeychain: false, trajectory: false, recordText: false,
+      useMockKeychain: false, headless: false, trajectory: false, recordText: false,
     });
   });
 
@@ -24,7 +24,7 @@ describe("dual capture config", () => {
       toolProfile: "full",
       residentExecutor: false, residentIdleMin: 30, tuiAutoOpenPanel: false, rulesPrompt: true,
       viewportWidth: 0, viewportHeight: 0, deviceScaleFactor: 0,
-      useMockKeychain: false, trajectory: false, recordText: false,
+      useMockKeychain: false, headless: false, trajectory: false, recordText: false,
     });
     expect(resolveConfig({ cdpFps: 15, castFpsCap: 30 }).cdpFps).toBe(15);
   });
@@ -41,6 +41,17 @@ describe("dual capture config", () => {
     expect(resolveConfig({ useMockKeychain: "true" as any }).useMockKeychain).toBe(true);
     expect(resolveConfig({ useMockKeychain: 1 as any }).useMockKeychain).toBe(true);
     expect(resolveConfig({ useMockKeychain: "false" as any }).useMockKeychain).toBe(false);
+  });
+
+  it("parses headless as an opt-in boolean", () => {
+    expect(resolveConfig({}).headless).toBe(false);
+    expect(resolveConfig({ headless: true }).headless).toBe(true);
+    expect(resolveConfig({ headless: "true" as any }).headless).toBe(true);
+    expect(resolveConfig({ headless: "1" as any }).headless).toBe(true);
+    expect(resolveConfig({ headless: 1 as any }).headless).toBe(true);
+    expect(resolveConfig({ headless: "false" as any }).headless).toBe(false);
+    expect(resolveConfig({ headless: "yes" as any }).headless).toBe(false);
+    expect(resolveConfig({ headless: null as any }).headless).toBe(false);
   });
 
   it("falls back for invalid enums and numbers", () => {

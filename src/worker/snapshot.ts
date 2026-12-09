@@ -1,4 +1,22 @@
 import type { TargetSessions } from './capture-cdp.ts'
+import type { CdpClient } from './cdp-client.ts'
+import type { FitHolder } from './viewport-fit.ts'
+
+/**
+ * The calls a snapshot makes, for a page that may carry a "fit to sidebar" override. A fitted
+ * page takes its clipped screenshot on the session that holds the fit, because on any other
+ * session Chromium's screenshot emulation drops the fit's pixel ratio and can lose a concurrent
+ * apply/clear (see ViewportFitRegistry.exclusive); every other call, and every unfitted page,
+ * stays on the usual control session.
+ */
+export function routeSnapshotSessions(sessions: Pick<TargetSessions, 'call'>, cdp: Pick<CdpClient, 'call'>, holder: FitHolder | undefined): Pick<TargetSessions, 'call'> {
+  if (holder === undefined) return sessions
+  return {
+    call: (targetId, method, params, timeoutMs) => method === 'Page.captureScreenshot'
+      ? cdp.call(method, params, holder.sessionId, timeoutMs)
+      : sessions.call(targetId, method, params, timeoutMs),
+  }
+}
 
 /** A single viewport PNG on the existing control session; never starts a watch. */
 export async function captureSnapshot(sessions: Pick<TargetSessions, 'call'>, targetId: string, maxWidth: number): Promise<Buffer> {

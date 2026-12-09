@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { EgoContext, ResolvedConfig } from './types.ts'
 import type { FfmpegInstallationManager, FfmpegStatus } from './ffmpeg-installation.ts'
 import { resolveEgoStateDir } from './login-import.ts'
+import { readTaskSpaces } from './task-spaces-file.ts'
 import { discoverDevToolsActivePort, resolveEgoProfileDir, type BrowserStateSource } from './worker/browser-endpoint.ts'
 
 const WORKER_BIN = fileURLToPath(new URL('../bin/ego-cast-worker.mjs', import.meta.url))
@@ -72,6 +73,50 @@ export async function knownWorkerState(): Promise<WorkerState> {
     }
   } catch {
     return { port: null, pid: null }
+  }
+}
+
+/**
+ * Whether a "fit to sidebar" may be in force on the worker. Set when the panel applies one; cleared
+ * when the worker says it holds none or is gone. It only keeps idle hosts silent: with no fit applied,
+ * finishing an agent script costs nothing extra.
+ */
+let viewportFitMayBeActive = false
+/** Counts applies, so a repair that raced one never disarms the hint on an answer older than the apply. */
+let viewportFitEpoch = 0
+
+/** The panel just applied a fit (see EGO_VIEWPORT_ROUTE). */
+export function noteViewportFitApplied(): void {
+  viewportFitMayBeActive = true
+  viewportFitEpoch += 1
+}
+
+/** @internal for tests */
+export function viewportFitHinted(): boolean {
+  return viewportFitMayBeActive
+}
+
+/**
+ * After an agent script finished, ask the running worker to check that its fitted pages still carry
+ * their fit. Another CDP session's screenshot (the agent's own `ego_screenshot`) rewrites a page's
+ * device emulation and leaves the fit without its pixel ratio, or gone, while the worker still
+ * reports it; the worker repairs only the pages that really drifted.
+ *
+ * A no-op unless a fit was applied; never spawns a worker; never throws.
+ */
+export async function repairViewportFit(): Promise<void> {
+  if (!viewportFitMayBeActive) return
+  const epoch = viewportFitEpoch
+  try {
+    const { port, pid } = await knownWorkerState()
+    if (port === null || !isProcessAlive(pid)) {
+      if (epoch === viewportFitEpoch) viewportFitMayBeActive = false // no worker, no fit: the override died with it
+      return
+    }
+    const result = await proxyPost(port, '/api/viewport/repair', {}, 5000)
+    if ((result?.body as { fits?: unknown } | undefined)?.fits === 0 && epoch === viewportFitEpoch) viewportFitMayBeActive = false
+  } catch {
+    // best effort: the next script's turn will try again
   }
 }
 
@@ -210,17 +255,7 @@ export interface TaskSpaceGroup { readonly name: string; readonly targetIds: rea
 
 /** Read-only membership metadata; never reconcile, prune, or mutate task spaces. */
 export async function readTaskSpaceGroups(): Promise<readonly TaskSpaceGroup[]> {
-  try {
-    const { readFile } = await import('node:fs/promises')
-    const state = JSON.parse(await readFile(join(resolveEgoStateDir(), 'task-spaces.json'), 'utf8')) as { spaces?: unknown }
-    if (!Array.isArray(state.spaces)) return []
-    return state.spaces.flatMap(value => {
-      if (!value || typeof value !== 'object' || typeof value.name !== 'string' || !Array.isArray(value.targetIds)) return []
-      return [{ name: value.name, targetIds: value.targetIds.filter((id: unknown): id is string => typeof id === 'string') }]
-    })
-  } catch {
-    return []
-  }
+  return (await readTaskSpaces(resolveEgoStateDir())).map(({ name, targetIds }) => ({ name, targetIds }))
 }
 
 export interface BrowserProcessState {

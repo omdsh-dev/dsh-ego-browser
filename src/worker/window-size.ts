@@ -34,6 +34,44 @@ export function clampViewportSize(width: number, height: number): { width: numbe
 }
 
 /**
+ * Bounds for the panel's "fit to sidebar" emulation (`Emulation.setDeviceMetricsOverride`).
+ * Emulation is not bound by the OS window, so the floor is lower than the window
+ * floor above: a sidebar-narrow phone layout (~280 px) must stay reachable.
+ */
+export const MIN_EMULATED_WIDTH = 240
+export const MIN_EMULATED_HEIGHT = 160
+
+/**
+ * Keep an emulated viewport inside a sane range and on whole CSS pixels.
+ * Callers validate finiteness first; a non-finite input is clamped to the floor
+ * rather than leaking NaN into a CDP command.
+ */
+export function clampEmulatedViewport(width: number, height: number): { width: number; height: number } {
+  const fit = (value: number, min: number, max: number): number =>
+    Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : min
+  return {
+    width: fit(width, MIN_EMULATED_WIDTH, MAX_VIEWPORT_WIDTH),
+    height: fit(height, MIN_EMULATED_HEIGHT, MAX_VIEWPORT_HEIGHT),
+  }
+}
+
+/** Device pixel ratio range for the emulated viewport. */
+export const MIN_DEVICE_SCALE_FACTOR = 1
+export const MAX_DEVICE_SCALE_FACTOR = 3
+
+/**
+ * Normalise the emulated device pixel ratio to [1, 3] with two decimals.
+ * Anything that is not a finite number (absent, NaN, a string) means "no HiDPI
+ * request" and yields 1. A ratio below 1 is raised to 1: the screencast would
+ * otherwise be rendered below CSS resolution.
+ */
+export function clampDeviceScaleFactor(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return MIN_DEVICE_SCALE_FACTOR
+  const bounded = Math.min(MAX_DEVICE_SCALE_FACTOR, Math.max(MIN_DEVICE_SCALE_FACTOR, value))
+  return Math.round(bounded * 100) / 100
+}
+
+/**
  * Apply a drag delta to the current viewport width.
  *
  * The panel's size-sync toggle maps the user's drag on the sidebar edge to a

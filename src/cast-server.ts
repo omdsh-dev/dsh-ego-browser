@@ -26,13 +26,15 @@ import {
   stopLoginExtensionBridge,
 } from './login-extension.ts'
 
-import { captureConfig, isProcessAlive, knownWorkerState, makeEnsureWorker, proxyFrom, proxyPost, readBrowserStateWithFallback, type EnsureWorker } from './worker-client.ts'
+import { captureConfig, isProcessAlive, knownWorkerState, makeEnsureWorker, noteViewportFitApplied, proxyFrom, proxyPost, readBrowserStateWithFallback, requestSnapshot, type EnsureWorker } from './worker-client.ts'
 import type { EgoHostStatus, EgoRemoteSurface, EgoWatchLease } from './remote.ts'
+import { clampDeviceScaleFactor, clampEmulatedViewport } from './worker/window-size.ts'
 export { proxyPost } from './worker-client.ts'
 
 type PushConfig = (cfg: ResolvedConfig) => Promise<void>
 
 export const EGO_SPACES_ROUTE = '/api/ego/spaces'
+export const EGO_THUMB_ROUTE = '/api/ego/thumb'
 export const EGO_STREAM_ROUTE = '/api/ego/stream'
 export const EGO_HEALTH_ROUTE = '/api/ego/health'
 export const EGO_CLOSE_ROUTE = '/api/ego/close'
@@ -45,6 +47,8 @@ export const EGO_OPEN_WINDOW_ROUTE = '/api/ego/open-window'
 export const EGO_WATCH_FALLBACK_ROUTE = '/api/ego/watch-fallback'
 export const EGO_HISTORY_ROUTE = '/api/ego/history'
 export const EGO_WINDOW_SIZE_ROUTE = '/api/ego/window-size'
+export const EGO_VIEWPORT_ROUTE = '/api/ego/viewport'
+export const EGO_RELEASE_ROUTE = '/api/ego/release'
 export const EGO_VIDEO_ROUTE = '/api/ego/video'
 export const EGO_VIDEO_STATUS_ROUTE = '/api/ego/video/status'
 
@@ -330,6 +334,49 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 8192): Promise<Reco
 /** Reason string every frame-relay route answers with while the relay is off. */
 export const FRAME_RELAY_DISABLED = 'frame relay disabled'
 
+/** Result of the host-side check of a `POST /api/ego/viewport` body. */
+export type ViewportRequest =
+  | { ok: true; body: { targetId?: string; clear: true } | { targetId?: string; width: number; height: number; deviceScaleFactor?: number } }
+  | { ok: false; error: string }
+
+/**
+ * Validate and normalise a `/api/ego/viewport` body before it is proxied.
+ * Strict on purpose: this mutates the page the agent automates, so a malformed
+ * request must fail loudly instead of falling back to some other tab or size.
+ * Apply bodies leave here already rounded and clamped, so the worker's answer
+ * reports exactly what was sent. Exported for tests.
+ */
+export function parseViewportRequest(body: Record<string, unknown>): ViewportRequest {
+  const { targetId } = body
+  if (targetId !== undefined && !(typeof targetId === 'string' && targetId !== '')) {
+    return { ok: false, error: 'targetId must be a non-empty string' }
+  }
+  const target = typeof targetId === 'string' ? { targetId } : {}
+  if (body.clear === true) return { ok: true, body: { ...target, clear: true } }
+  const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+  const { width, height, deviceScaleFactor } = body
+  if (!positive(width) || !positive(height)) return { ok: false, error: 'width and height (or clear) are required' }
+  if (deviceScaleFactor !== undefined && !(typeof deviceScaleFactor === 'number' && Number.isFinite(deviceScaleFactor))) {
+    return { ok: false, error: 'deviceScaleFactor must be a finite number' }
+  }
+  return {
+    ok: true,
+    body: {
+      ...target,
+      ...clampEmulatedViewport(width, height),
+      ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor: clampDeviceScaleFactor(deviceScaleFactor) }),
+    },
+  }
+}
+
+/** Outcome of stopping the agent browser; see `stopAgentBrowser` in src/index.ts. */
+export interface ReleaseBrowserResult {
+  ok: boolean
+  /** True only when a live browser was actually stopped by this call. */
+  stopped: boolean
+  error?: string
+}
+
 /**
  * Stop a running ego-cast worker (SIGTERM). The worker owns the CDP
  * screencast / WGC capture and the ffmpeg pull, so killing it is what actually
@@ -384,13 +431,14 @@ function makePushConfig(ensureWorker: EnsureWorker, ffmpegManager: FfmpegInstall
  */
 export function initCastServer(
   ctx: EgoContext,
-  cfg: ResolvedConfig,
+  cfg: ResolvedConfig & { configuredDefaultSpace?: string | number },
   bridge: SettingsBridge,
   ffmpegManager: FfmpegInstallationManager | null,
   openAgentWindow: () => Promise<{ ok: boolean; error?: string }> = async () => ({ ok: false, error: 'raise not supported by this host build' }),
   loginImport: (opts: LoginImportOptions) => Promise<LoginImportReport> = async () => ({ ok: false, error: 'login import not supported by this host build' }),
   getExecutorStatus: () => Record<string, unknown> = () => ({}),
-  openPanelWindow: (url: string) => Promise<{ ok: boolean; targetId?: string; error?: string }> = async () => ({ ok: false, error: 'new window not supported by this host build' }),
+  openPanelWindow: (url: string, sessionId?: string) => Promise<{ ok: boolean; targetId?: string; error?: string }> = async () => ({ ok: false, error: 'new window not supported by this host build' }),
+  releaseBrowser: () => Promise<ReleaseBrowserResult> = async () => ({ ok: false, stopped: false, error: 'release not supported by this host build' }),
 ): EgoRemoteSurface | undefined {
   const ensureWorker = makeEnsureWorker(ctx, cfg, ffmpegManager)
   const pushConfig = makePushConfig(ensureWorker, ffmpegManager)
@@ -484,7 +532,51 @@ export function initCastServer(
       if (!data) return sendJson(res, 200, { ok: false, spaces: [], toolCallCount, reason: 'worker not ready', frameRelay: true })
       // Attach the host-side tool-call counter (the worker doesn't know about
       // tool invocations; only the host's defineEgoTool path does).
-      return sendJson(res, 200, { ...(data as Record<string, unknown>), toolCallCount, frameRelay: true })
+      return sendJson(res, 200, {
+        ...(data as Record<string, unknown>),
+        toolCallCount,
+        frameRelay: true,
+        defaultSpace: cfg.configuredDefaultSpace,
+        sessionScopedSpaces: cfg.sessionScopedSpaces,
+      })
+    },
+  })
+
+  // GET /api/ego/thumb?targetId=…&w=… — one still frame of a single page, for
+  // the panel's page overview. It is the worker's control-session screenshot: it
+  // never starts a watch lease and never spawns a browser. The panel asks for it
+  // only when a card appears or its page changed — there is no refresh timer.
+  const disposeThumb = server.register({
+    kind: 'exact',
+    path: EGO_THUMB_ROUTE,
+    handler: async (reqRaw: unknown, resRaw: unknown) => {
+      const req = reqRaw as IncomingMessage
+      const res = resRaw as ServerResponse
+      if (relayDisabled()) return refuseFrameRelay(res)
+      const query = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams
+      const targetId = query.get('targetId') ?? ''
+      // CDP target ids are short hex-ish tokens; refuse anything else before it
+      // reaches the worker's query string.
+      if (!/^[A-Za-z0-9_.-]{1,128}$/.test(targetId)) return sendJson(res, 400, { ok: false, error: 'invalid targetId' })
+      const width = Number(query.get('w') ?? 360)
+      const maxWidth = Number.isFinite(width) ? Math.min(640, Math.max(120, Math.round(width))) : 360
+      const workerState = await knownWorkerState()
+      const hasLiveWorker = workerState.pid !== null && isProcessAlive(workerState.pid)
+      // Same #123 fallback as /api/ego/spaces: browser.json absence is not
+      // proof that no browser runs.
+      if (!hasLiveWorker && !(await readBrowserStateWithFallback()).running) {
+        return sendJson(res, 200, { ok: false, reason: 'no live agent browser', frameRelay: true })
+      }
+      const port = await ensureWorker()
+      if (port === null) return sendJson(res, 200, { ok: false, reason: 'no live agent browser', frameRelay: true })
+      const png = await requestSnapshot(port, targetId, maxWidth)
+      if (!png) return sendJson(res, 404, { ok: false, error: 'snapshot unavailable' })
+      res.writeHead(200, {
+        'content-type': 'image/png',
+        'content-length': png.byteLength,
+        'cache-control': 'no-store',
+      })
+      res.end(Buffer.from(png))
     },
   })
 
@@ -578,7 +670,12 @@ export function initCastServer(
       if (relayDisabled()) return refuseFrameRelay(res, { error: FRAME_RELAY_DISABLED })
       const body = await readJsonBody(req).catch(() => ({}) as Record<string, unknown>)
       const url = typeof body.url === 'string' ? body.url.trim() : ''
-      const result = await openPanelWindow(url === '' ? 'about:blank' : url)
+      // The panel names its own conversation so the page lands in THAT
+      // conversation's task space. Anything but a plain 1..200 character string
+      // is ignored (today's shared-space behaviour), never a 400.
+      const claimed = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+      const sessionId = claimed.length >= 1 && claimed.length <= 200 ? claimed : undefined
+      const result = await openPanelWindow(url === '' ? 'about:blank' : url, sessionId)
       return sendJson(res, result.ok ? 200 : 400, result)
     },
   })
@@ -644,6 +741,62 @@ export function initCastServer(
       })
       if (!result) return sendJson(res, 502, { ok: false, error: 'window-size worker unavailable' })
       return sendJson(res, result.status, result.body)
+    },
+  })
+
+  // POST /api/ego/viewport — the panel's "fit to sidebar". Emulates a CSS
+  // viewport on one page (Emulation.setDeviceMetricsOverride, held on a worker
+  // CDP session) instead of resizing the window, which Chrome will not shrink
+  // below ~500 px. Body: { targetId?, width, height, deviceScaleFactor? } to
+  // apply, { targetId?, clear: true } to remove; an omitted targetId means the
+  // page the worker considers active, like /api/ego/window-size.
+  const disposeViewport = server.register({
+    kind: 'exact',
+    path: EGO_VIEWPORT_ROUTE,
+    handler: async (reqRaw: unknown, resRaw: unknown) => {
+      const req = reqRaw as IncomingMessage
+      const res = resRaw as ServerResponse
+      if (req.method !== 'POST') {
+        res.setHeader('Allow', 'POST')
+        return sendJson(res, 405, { ok: false, error: 'POST required' })
+      }
+      if (relayDisabled()) return refuseFrameRelay(res, { error: FRAME_RELAY_DISABLED })
+      const body = await readJsonBody(req).catch(() => ({}) as Record<string, unknown>)
+      // Validate before ensureWorker(): a malformed request must not spawn a worker.
+      const parsed = parseViewportRequest(body)
+      if (!parsed.ok) return sendJson(res, 400, { ok: false, error: parsed.error })
+      const port = await ensureWorker()
+      if (port === null) return sendJson(res, 400, { ok: false, error: 'no live agent browser' })
+      const result = await proxyPost(port, '/api/viewport', parsed.body)
+      if (!result) return sendJson(res, 502, { ok: false, error: 'viewport worker unavailable' })
+      // From now on every finished agent script has the worker check its fits (see repairViewportFit).
+      if (result.status === 200 && (result.body as { fit?: unknown } | null)?.fit === true) noteViewportFitApplied()
+      return sendJson(res, result.status, result.body)
+    },
+  })
+
+  // POST /api/ego/release — stop the backing browser now (the panel's
+  // "⋯ → Release browser"). Same stop as the idle reaper, injected by the host
+  // plugin because it owns egoBin + the env resolution. The next ego_* call
+  // cold-starts the browser again. Idempotent: nothing running is a 200.
+  const disposeRelease = server.register({
+    kind: 'exact',
+    path: EGO_RELEASE_ROUTE,
+    handler: async (reqRaw: unknown, resRaw: unknown) => {
+      const req = reqRaw as IncomingMessage
+      const res = resRaw as ServerResponse
+      if (req.method !== 'POST') {
+        res.setHeader('Allow', 'POST')
+        return sendJson(res, 405, { ok: false, error: 'POST required' })
+      }
+      if (relayDisabled()) return refuseFrameRelay(res, { error: FRAME_RELAY_DISABLED })
+      try {
+        const result = await releaseBrowser()
+        if (!result.ok) return sendJson(res, 502, { ok: false, error: result.error ?? 'release failed' })
+        return sendJson(res, 200, { ok: true, stopped: result.stopped === true })
+      } catch (err) {
+        return sendJson(res, 502, { ok: false, error: String((err as Error)?.message || err) })
+      }
     },
   })
 
@@ -858,6 +1011,7 @@ export function initCastServer(
 
   ctx.effect?.(() => () => {
     try { disposeSpaces() } catch { /* ignore */ }
+    try { disposeThumb() } catch { /* ignore */ }
     try { disposeStream() } catch { /* ignore */ }
     try { disposeInput() } catch { /* ignore */ }
     try { disposeNavigate() } catch { /* ignore */ }
@@ -865,6 +1019,8 @@ export function initCastServer(
     try { disposeOpenWindow() } catch { /* ignore */ }
     try { disposeWatchFallback() } catch { /* ignore */ }
     try { disposeWindowSize() } catch { /* ignore */ }
+    try { disposeViewport() } catch { /* ignore */ }
+    try { disposeRelease() } catch { /* ignore */ }
     try { disposeLoginBridge.forEach((dispose) => dispose()) } catch { /* ignore */ }
     try { stopLoginExtensionBridge() } catch { /* ignore */ }
     try { disposeClose() } catch { /* ignore */ }

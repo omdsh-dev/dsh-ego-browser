@@ -25,6 +25,7 @@ export type EgoFailureCode =
   | 'BROWSER_DOWN'
   | 'NO_PAYLOAD'
   | 'INVALID_ARGS'
+  | 'SCRIPT_ERROR'
   | 'UNKNOWN'
 
 export type EgoRetry = 'reobserve' | 'retry' | 'never'
@@ -57,6 +58,7 @@ const ACTION_TOOLS = new Set([
 /** Codes that fail before anything reaches the page. */
 const PRE_ACTION_CODES = new Set<EgoFailureCode>([
   'INVALID_ARGS',
+  'SCRIPT_ERROR',
   'BROWSER_DOWN',
   'SPACE_STALE',
   'STALE_REF',
@@ -86,6 +88,8 @@ const HINTS: Record<EgoFailureCode, string> = {
     '脚本没有产生结果：先用 ego_page_info 确认页面状态，再重试。',
   INVALID_ARGS:
     '参数不合法：按提示修正后重试，不要原样发送。',
+  SCRIPT_ERROR:
+    '脚本执行失败：核对表达式/选择器语法（SyntaxError / ReferenceError / TypeError）；同一表达式重试必然再错，先改正代码再调用。',
   UNKNOWN:
     '先观察再决定：用 ego_page_info / ego_snapshot 看当前状态，不要重复同一动作。',
 }
@@ -102,6 +106,7 @@ const RETRY: Record<EgoFailureCode, EgoRetry> = {
   BROWSER_DOWN: 'retry',
   NO_PAYLOAD: 'retry',
   INVALID_ARGS: 'never',
+  SCRIPT_ERROR: 'never',
   UNKNOWN: 'reobserve',
 }
 
@@ -132,6 +137,12 @@ export function classifyEgoFailure(tool: string, error: string): EgoFailure {
     // because such a message often names a selector/x-y pair and would
     // otherwise be misread as a missing element.
     code = 'INVALID_ARGS'
+  } else if (/javascript evaluation failed|syntax\s?error|referenceerror|typeerror|rangeerror|unexpected (?:identifier|token)|is not defined|is not a function/i.test(message)) {
+    // Script errors from ego_js / ego_cdp: a syntax error or a throw inside the
+    // evaluated snippet. Kept ahead of the locator patterns so "… is not defined"
+    // is not read as a missing element, and listed in PRE_ACTION_CODES because
+    // nothing reached the page.
+    code = 'SCRIPT_ERROR'
   } else if (/captcha|human verification|turnstile|recaptcha|hcaptcha/i.test(message)) {
     code = 'CAPTCHA'
   } else if (/native dialog|javascript dialog|dialog (is|was) (open|blocking)|blocked by a dialog/i.test(message)) {

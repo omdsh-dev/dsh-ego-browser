@@ -55,6 +55,29 @@ describe('classifyEgoFailure', () => {
     expect(failure.actionSent).toBe(false)
   })
 
+  it('classifies a snippet syntax error as SCRIPT_ERROR, not UNKNOWN', () => {
+    const failure = classifyEgoFailure(
+      'ego_js',
+      'Error: JavaScript evaluation failed at line 0, column 5: SyntaxError: Unexpected identifier',
+    )
+    expect(failure.code).toBe('SCRIPT_ERROR')
+    expect(failure.retry).toBe('never')
+    expect(failure.actionSent).toBe(false)
+    expect(failure.hint).toContain('先改正代码')
+  })
+
+  it('classifies a snippet runtime throw as SCRIPT_ERROR as well', () => {
+    const failure = classifyEgoFailure('ego_js', 'TypeError: document.bogus is not a function')
+    expect(failure.code).toBe('SCRIPT_ERROR')
+    expect(failure.actionSent).toBe(false)
+  })
+
+  it('does not let SCRIPT_ERROR swallow a locator failure', () => {
+    const failure = classifyEgoFailure('ego_click', 'Element not found: .no-such-element-12345')
+    expect(failure.code).toBe('LOCATOR_NOT_FOUND')
+    expect(failure.actionSent).toBe(true)
+  })
+
   it('falls back to UNKNOWN with an observe-first hint', () => {
     const failure = classifyEgoFailure('ego_drag', 'something unexpected happened')
     expect(failure.code).toBe('UNKNOWN')

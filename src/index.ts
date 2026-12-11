@@ -1493,10 +1493,19 @@ export function deliverToSession(
   const session = (exec?.agent as { session?: { append?: unknown } } | undefined)?.session
   if (session === undefined || typeof session.append !== 'function') return false
   try {
+    // [0.3.0-alpha.1] `sessionProjections.stateOf(session, key)` is deprecated
+    // (one warning per key) and still throws for a stopped unit. The owning
+    // domain service reads the same host-only `turnBoundary` unit without
+    // either hazard, so prefer it and keep `stateOf` only for hosts whose
+    // `agents` service predates `turnBoundaryOf`.
+    const agents = ctx.get?.('agents') as
+      | { turnBoundaryOf?: (target: unknown) => { lastTurn?: unknown } | undefined }
+      | undefined
     const projections = ctx.get?.('sessionProjections') as
       | { stateOf?: (target: unknown, key: string) => { lastTurn?: unknown } | undefined }
       | undefined
-    const turn = projections?.stateOf?.(session, 'turnBoundary')?.lastTurn
+    const turn = agents?.turnBoundaryOf?.(session)?.lastTurn
+      ?? projections?.stateOf?.(session, 'turnBoundary')?.lastTurn
     if (typeof turn !== 'number') return false
     ;(session.append as (target: string, payload: unknown) => void)('deliverables/presented', {
       turn,

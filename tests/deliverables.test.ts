@@ -9,6 +9,20 @@ const ctxWithTurn = (turn: number | undefined) =>
         : undefined,
   }) as never
 
+/** Host 0.3.0+: the owning domain service answers the host-only `turnBoundary` unit. */
+const ctxWithAgentsTurn = (
+  turn: number,
+  stateOf: () => unknown = () => {
+    throw new Error('sessionProjections.stateOf must not be read when agents answers')
+  },
+) =>
+  ({
+    get: (name: string) =>
+      name === 'agents'
+        ? { turnBoundaryOf: () => ({ lastTurn: turn }) }
+        : name === 'sessionProjections' ? { stateOf } : undefined,
+  }) as never
+
 const execWith = (append: unknown) =>
   ({ callId: 'call-42', agent: { session: { append } } }) as never
 
@@ -24,6 +38,34 @@ describe('deliverToSession', () => {
       callId: 'call-42',
       files: [{ path: '/tmp/shot.png', description: 'Screenshot' }],
     })
+  })
+
+  it('reads the turn from the agents service, without the deprecated projection read', () => {
+    const append = vi.fn()
+    const stateOf = vi.fn()
+    const ok = deliverToSession(ctxWithAgentsTurn(4, stateOf), execWith(append), [
+      { path: '/tmp/shot.png' },
+    ])
+    expect(ok).toBe(true)
+    expect(append).toHaveBeenCalledWith('deliverables/presented', {
+      turn: 4,
+      callId: 'call-42',
+      files: [{ path: '/tmp/shot.png' }],
+    })
+    expect(stateOf).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the projection registry on hosts without turnBoundaryOf', () => {
+    const append = vi.fn()
+    const ctx = {
+      get: (name: string) => {
+        if (name === 'agents') return {}
+        if (name === 'sessionProjections') return { stateOf: () => ({ lastTurn: 5 }) }
+        return undefined
+      },
+    } as never
+    expect(deliverToSession(ctx, execWith(append), [{ path: '/tmp/a' }])).toBe(true)
+    expect(append).toHaveBeenCalledWith('deliverables/presented', expect.objectContaining({ turn: 5 }))
   })
 
   it('does nothing without files', () => {

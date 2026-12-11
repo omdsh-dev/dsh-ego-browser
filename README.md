@@ -28,12 +28,14 @@
 
 | 依赖 | 最低版本 | 推荐版本 | 说明 |
 |---|---|---|---|
-| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.1.2-rc.1`（v0.8.6 起适配 0.1.7 settings；v0.8.8 起支持 0.2.1 原生右侧边栏，截至 0.2.1 验证通过） | `engines.dsh` 声明地板；peer 依赖同步锁定 `>=0.1.2-rc.1`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
+| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.3.0-alpha.1`（0.3.0-alpha.1 实测：typecheck / 840 项测试 / 构建全绿） | `engines.dsh` 声明 `>=0.1.2-rc.1 <0.4.0-0`；peer 依赖锁定 `^0.3.0-alpha.1`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
 | **dsh-better-sidebar** | `0.12.2`（可选） | `≥ 0.17.1` | 官方右侧边栏不可用时的可选侧栏回退（v0.9.3 起不再回退浮动球）；`< 0.12.2` 可运行但外部链接拦截（`urlTarget`）静默降级 |
 | **dsh-TUI**（可选） | — | 提供 `tuiSettingsSections` / `tuiStatus` / `tuiToast` / `tuiPanels` 的版本 | 按服务能力启用设置页、底栏状态、通知、纯文字侧栏面板；缺席时静默跳过，无额外 I/O |
 | **Node.js** | `22` | — | harness 环境自带 |
 
 **DSH 全版本适配说明**：v0.16.0 已在 DSH `0.1.2-rc.1` 至 `0.1.7`（含 0.2.0-rc.x / 0.2.1-rc.2 桌面端的 0.1.7 settings 路径 + 原生右侧边栏）上验证；核心 API（`defineTool`、`ctx.tools.register`、`ctx.subprocess.spawn`、`ctx.webServer.register`、`ctx.inject`、`ModuleLoader` CJS factory、`cordis.patch.yml`）在 v0.1.0-rc.7 → v0.2.1 无破坏性变更。0.1.2-alpha.x 系列按声明可装但未实测。
+
+**DSH 0.3.0-alpha.1 适配**：peer 与 dev 依赖升到 `^0.3.0-alpha.1`（cordis `~4.2.0-alpha.4`、`@deepseek-ai/schemastery` `^3.20.0-alpha.4`），顶层补 `engines.dsh`（0.3.0 的兼容性闸门只认这个字段，见 `docs/upgrade-guide/v0.2.1-alpha.3/plugin-engines-dsh`）；`deliverables/presented` 的 turn 改从 `ctx.agents.turnBoundaryOf()` 读取（`sessionProjections.stateOf(session, key)` 在 0.3.0 已 deprecated 且对 stopped unit 抛错，仅作旧宿主回退）。`dsh.client.inject` 里不再声明 `@deepseek-ai/dsh-client-ui-settings-plugins`（该包 0.2.3 起已不存在，注入边只会空转）。
 
 **dsh-better-sidebar 适配说明**：ego-browser 通过 `ctx.betterSidebar` 服务（try-catch 防御性获取）注册侧边栏 Tab 并监听外部链接。关键 API 引入版本：
 

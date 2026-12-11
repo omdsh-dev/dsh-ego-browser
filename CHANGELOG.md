@@ -2,6 +2,11 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [Unreleased]
+
+### 修复
+- **插件卡片不再报「包元信息错误」**：DSH 0.2.1 读取插件元信息时要求 `package.json#icon` 是包内相对文件路径；0.16.0 的内联 `data:` URI 会被判非法并显示 `icon must be a relative file path`。改为 `assets/icon.png`（已随 `files` 发布），并新增 manifest 测试钉住该约束。注意：0.16.0 的 data URI 是为 DS Bot 卡片加的；若 DS Bot 仍只接受 data URI，其卡片会回退默认图标。DSH 0.2.1 与旧版 DS Bot 的图标格式要求互斥，DS Bot 侧接受相对路径后即可统一。
+
 ## [0.16.0] - 2026-12-09 — 观察窗多页卡片、按需工具注入、无头模式
 
 ### 新增

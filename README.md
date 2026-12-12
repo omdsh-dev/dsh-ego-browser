@@ -28,12 +28,14 @@
 
 | 依赖 | 最低版本 | 推荐版本 | 说明 |
 |---|---|---|---|
-| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.1.2-rc.1`（v0.8.6 起适配 0.1.7 settings；v0.8.8 起支持 0.2.1 原生右侧边栏，截至 0.2.1 验证通过） | `engines.dsh` 声明地板；peer 依赖同步锁定 `>=0.1.2-rc.1`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
+| **DSH** (DeepSeek Harness) | `0.1.2-rc.1` | `≥ 0.1.2-rc.1`（v0.8.6 起适配 0.1.7 settings；v0.8.8 起支持原生右侧边栏；v0.17.0 起在 `0.2.2-rc.5` / `0.2.3-alpha.x` / `0.3.0-alpha.1` 上验证通过） | 顶层 `engines.dsh` 声明地板（v0.17.0 起；宿主一旦读到该字段就忽略 peer）。范围故意不设上界：本插件用到的宿主能力全部探测后降级，硬上界只会在宿主升版时把用户挡成 `incompatible`。0.1.0-rc.x / 0.1.1-rc.x 请使用 v0.8.0 及更早版本 |
 | **dsh-better-sidebar** | `0.12.2`（可选） | `≥ 0.17.1` | 官方右侧边栏不可用时的可选侧栏回退（v0.9.3 起不再回退浮动球）；`< 0.12.2` 可运行但外部链接拦截（`urlTarget`）静默降级 |
 | **dsh-TUI**（可选） | — | 提供 `tuiSettingsSections` / `tuiStatus` / `tuiToast` / `tuiPanels` 的版本 | 按服务能力启用设置页、底栏状态、通知、纯文字侧栏面板；缺席时静默跳过，无额外 I/O |
 | **Node.js** | `22` | — | harness 环境自带 |
 
-**DSH 全版本适配说明**：v0.16.0 已在 DSH `0.1.2-rc.1` 至 `0.1.7`（含 0.2.0-rc.x / 0.2.1-rc.2 桌面端的 0.1.7 settings 路径 + 原生右侧边栏）上验证；核心 API（`defineTool`、`ctx.tools.register`、`ctx.subprocess.spawn`、`ctx.webServer.register`、`ctx.inject`、`ModuleLoader` CJS factory、`cordis.patch.yml`）在 v0.1.0-rc.7 → v0.2.1 无破坏性变更。0.1.2-alpha.x 系列按声明可装但未实测。
+**DSH 全版本适配说明**：v0.17.0 已在 DSH `0.1.2-rc.1` 至 `0.3.0-alpha.1`（含 0.2.2-rc.5 / 0.2.3-alpha.x 桌面端、DS Bot 0.4.8 同类宿主）上验证；核心 API（`defineTool`、`ctx.tools.register`、`ctx.subprocess.spawn`、`ctx.webServer.register`、`ctx.inject`、`ModuleLoader` CJS factory、`cordis.patch.yml`）在 v0.1.0-rc.7 → v0.3.0-alpha.1 无破坏性变更。0.1.2-alpha.x 系列按声明可装但未实测。
+
+**0.3.0 适配要点**（v0.17.0）：`sessionProjections.stateOf` 在 0.3 里 deprecated（每个 key 一条 warning，且对 stopped unit 仍会抛），交付卡片改优先读 `ctx.agents.turnBoundaryOf(session)?.lastTurn`，没有该方法时回退到投影注册表；`engines.dsh` 提到顶层。开发树仍编译在 0.2.2-rc.5 的类型上——插件运行时行为全部靠探测，类型版本不随宿主漂移。
 
 **dsh-better-sidebar 适配说明**：ego-browser 通过 `ctx.betterSidebar` 服务（try-catch 防御性获取）注册侧边栏 Tab 并监听外部链接。关键 API 引入版本：
 

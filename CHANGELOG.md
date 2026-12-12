@@ -2,6 +2,29 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [Unreleased] — 接管本机 ego lite（#132）
+
+### 新增
+- **接管模式 `runtimeMode: egoLite`**（#132）：本机装了官方 ego lite 并正在用时，不再另起一个受管 Chromium，而是直接驱动那个应用——同一个窗口、同一个 Profile、登录态直接可用。设置页「运行时」可选「内置浏览器 / 接管 ego lite」，`egoLitePath` 留空则自动发现（Windows 取 `C:\Program Files\Citro Labs\ego lite\Application\<版本>\ego-browser.exe` 里版本号最大的那个）。
+  - 随包新增 `bin/ego-lite-bridge.mjs`（由 `src/worker/ego-lite-bridge.ts` 构建）：把插件的 `nodejs` 子命令翻译成 `ego-browser.exe nodejs --sdk-path <内置 SDK>`，并把 SDK 打在 **stderr** 上的哨兵行镜像回 stdout；`--open` / `--stop` 一律 no-op，所以插件**不会**关掉用户自己的应用；`--serve` 明确拒绝（接管模式没有常驻执行器，插件会自动关掉该设置）。
+  - 接管模式没有 `browser.json`，所以 #134 的只读探测改为**向应用提问**（经桥发一条 `taskSpaces.list()`，2s TTL 缓存）；否则每次 `ego_tabs` 都会误报"浏览器未运行"。
+  - 官方 SDK 的 `browser.listTabs()` 是任务空间级的，所以接管模式下 `list` 会 pin 一个空间（内置运行时仍保持 #134 的"只读不建空间"）。
+  - `ego_status` 增加 `runtime` 与 `egoLite: { cli, configured, reachable }`。
+- 设置项：`runtimeMode`（bundled / egoLite）、`egoLitePath`；客户端表单、TUI `x-dsh-tui` 清单、中英文案同步。
+
+### 测试
+- 新增 `tests/ego-lite-bridge.test.ts`（13 例：argv 翻译、`--serve` 拒绝、哨兵镜像、`--stop`/`--open` 不 spawn、SDK 路径解析）、`tests/ego-lite-discovery.test.ts`（9 例：版本目录按数字排序、跳过 `Current`、`Program Files (x86)`、macOS/Linux 候选、缺目录不炸）、`tests/takeover-wiring.test.ts`（10 例：接管探测、stop no-op、`ego_status` 报告、内置路径不变）。
+- 全量 **899 passed / 8 skipped**；两份 `tsc --noEmit` exit 0。
+- **真机验证**（ego lite 0.6.5.30 正在运行）：桥的 `nodejs` 返回哨兵且 exit 0，`--stop` 后应用仍在运行，12 个代表性工具脚本里 11 个端到端跑通。
+
+### 已知限制
+- **`ego_screenshot` 在接管模式超时**：官方 SDK 的 `Page.captureScreenshot` 挂住（`CDP request timed out`），与应用当前是否显示该标签页有关。DOM 类工具不受影响。
+- **观察窗无画面**：它的采集链路盯的是插件自己启动的浏览器。
+- 用户所有的任务空间（`ownership=user`）仍受隔离，插件不接管。
+
+### 致谢
+接管方案的可行性、`--sdk-path` 桥接思路与四个缺口的清点来自 #132 @Unicuex。
+
 ## [0.17.0] - 2026-12-12 — 图标元信息回归、只读 list 不再拉起浏览器、设置页入口、0.3 兼容声明
 
 ### 修复

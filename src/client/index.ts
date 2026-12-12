@@ -206,6 +206,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		var SETTINGS_NS = 'ego-browser'
 		var en = {
 			title: 'ego-browser',
+			sectionNav: 'Agent Browser',
 			intro: 'Agent browser integration. Configure the Chrome/Chromium binary path and cast parameters below.',
 			isolateSpaces: 'Space isolation',
 			isolateSpacesHint: 'Disabled: use persistent disk profile, logins stay across restarts. Enabled: memory-only sandbox per task.',
@@ -264,6 +265,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		}
 		var zh = {
 			title: 'ego-browser',
+			sectionNav: 'Agent 浏览器',
 			intro: 'Agent 浏览器集成。在下方配置 Chrome/Chromium 浏览器路径及推流参数。',
 			isolateSpaces: '任务空间沙盒隔离',
 			isolateSpacesHint: '默认关闭：使用磁盘持久化 Profile，任务中登录的账号跨电脑重启永久保留；开启后使用内存临时沙盒隔离，任务结束不落盘。',
@@ -1333,6 +1335,42 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		}
 
 		/**
+		 * 设置页导航行上「ego-browser」栏的内联图标（`settings.section.icon`）：
+		 * 宿主按行 id 用 renderSlot 的 `only` 过滤选中本条目，返回同款浏览器
+		 * 图形；SVG 用 currentColor，自动跟随导航行的激活/未激活配色。
+		 * 老宿主不声明该槽时此组件永远不会被注册。
+		 */
+		function EgoBrowserSectionIcon() {
+			return h('span', { dangerouslySetInnerHTML: { __html: ICON_AGENT_BROWSER } })
+		}
+
+		/**
+		 * 设置页「ego-browser」分区的正文（`settings.section`，issue #135）：
+		 * 直接渲染完整表单并保持展开 —— 用户点的是导航栏里的一栏，预期是
+		 * "看到并能改配置"，不该再点一次折叠头。
+		 *
+		 * 不复用 EgoBrowserCard：那张卡是 `settings.plugin.item` 的折叠态条目，
+		 * 外层是 `<li>`（放进设置页正文会是一个没有 `<ul>` 的列表项）。这里只
+		 * 复刻它的"idle 时触发 load"这一步，表单本体仍是同一个 EgoBrowserForm。
+		 */
+		function EgoBrowserSettingsSection(props) {
+			var t = props.t
+			var controller = props.controller
+			var useSnapshot = props.useSnapshot
+			var state = useSnapshot(function (s) { return s })
+			if (state.status === 'idle') void controller.load()
+			return h('div', { className: 'dsh-ego-card dsh-ego-card--open' },
+				h('div', { className: 'dsh-ego-card__header', role: 'presentation' },
+					h('span', { className: 'dsh-ego-card__head-text' },
+						h('span', { className: 'dsh-ego-card__name' }, t('title')),
+						h('span', { className: 'dsh-ego-card__desc' }, t('intro')),
+					),
+				),
+				h(EgoBrowserForm, { t: t, controller: controller, useSnapshot: useSnapshot }),
+			)
+		}
+
+		/**
 		 * 插件页的配置视图（DSH 0.1.7+ 的 `plugins.row.config`）：
 		 * `summary` 是行详情缺包描述时的回退；`page` 渲染带保存控件的完整表单。
 		 * 标题、图标与面包屑由页面自绘，所以这里不再画折叠头。
@@ -1743,14 +1781,22 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				var dispose = ctx.on('connection/reset', refresh)
 				return function () { dispose() }
 			}, 'ego-browser: settings invalidation')
-			// 配置入口在两个 slot 上各挂一次，由宿主的声明决定哪个真正生效：
+			// 配置入口在多个 slot 上各挂一次，由宿主的声明决定哪些真正生效：
 			//   - DSH >= 0.1.7：插件页的行配置页 `plugins.row.config`，键为
 			//     `<包名>#<行 id>`；行 id 取本包 cordis.patch.yml 声明的
 			//     `ego-browser`，即「插件 › dsh-ego-browser › ego-browser 行」。
 			//   - DSH <= 0.1.6：设置 › 插件的 `settings.plugin.item`（折叠卡片）。
+			//   - DSH >= 0.2.x：设置页新增 `settings.section` 导航栏（issue #135
+			//     的用户预期「设置里能找到配置」），顺手带一个导航行内联图标。
 			// `slots.inject` 对未声明的 slot 只是静默等待（声明后才跑回调），
-			// 因此两处注册互不干扰，也无需探测宿主版本。
+			// 因此各处注册互不干扰，也无需探测宿主版本。
 			var configFace = { controller: controller, useSnapshot: useSnapshot }
+			// 分区导航标题的翻译函数（与宿主 ui-settings-plugins 同款的
+			// locale.bind 契约）；万一宿主 locale 没有 bind，退回键名本身，
+			// 保证 label 解析在任何宿主形态下都不会抛错。
+			var tSettings = typeof ctx.locale.bind === 'function'
+				? ctx.locale.bind(SETTINGS_NS)
+				: function (key) { return String(key) }
 			// 行配置的键是 `<bundle>#<rowId>`（宿主 config-ledger.rowConfigKey），
 			// 而 bundle 名取的是 profile 的依赖键，随安装方式变化：
 			//   - 本机 junction 安装 → `@dsh-external/ego-browser`（2026-09-23 实测，
@@ -1776,6 +1822,30 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 					locale: SETTINGS_NS,
 					inject: function () { return configFace },
 				}, EgoBrowserCard)
+			})
+			// 设置页自有分区：宿主声明了 `settings.section` 才注册，导航多出一栏，
+			// 点进去直接渲染表单 —— 不声明 children 子槽，组件不经由任何内层
+			// renderSlot 转发，少一层间接（宿主对 section 组件照常合并 locale
+			// 注入的 `t` 与 inject face）。刻意不复用 EgoBrowserCard：那张卡是
+			// `settings.plugin.item` 的折叠态条目、外层是 `<li>`，放进设置页正文
+			// 会带一层无谓的展开点击和一个没有 `<ul>` 的列表项。
+			ctx.slots.inject('settings.section', function () {
+				return ctx.slots.register({
+					name: 'settings.section',
+					id: 'ego-browser',
+					order: 40,
+					label: function () { return tSettings('sectionNav') },
+					locale: SETTINGS_NS,
+					inject: function () { return configFace },
+				}, EgoBrowserSettingsSection)
+			})
+			// 导航行内联图标：`only` 由宿主按 row.id 过滤；不声明时永不回调。
+			ctx.slots.inject('settings.section.icon', function () {
+				return ctx.slots.register({
+					name: 'settings.section.icon',
+					id: 'ego-browser',
+					order: 0,
+				}, EgoBrowserSectionIcon)
 			})
 
 		// ── Watch panel: native right sidebar (optional dsh-better-sidebar fallback) ──

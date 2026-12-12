@@ -75,6 +75,16 @@ describe('settings.section body', () => {
     // pane must not render a stray list item.
     expect(body).not.toContain("h('li'")
   })
+
+  it('degrades to a hint instead of throwing when the host passes no face', () => {
+    const start = source.indexOf('function EgoBrowserSettingsSection(props)')
+    const section = source.slice(start, source.indexOf('function EgoBrowserSettingsBody', start))
+    expect(section).toContain("typeof props.t !== 'function'")
+    expect(section).toContain('typeof props.useSnapshot !== \'function\'')
+    // Hooks must not be reachable on that path: the guarded body is a child.
+    expect(section).not.toContain('useSnapshot(')
+    expect(section).toContain('h(EgoBrowserSettingsBody, props)')
+  })
 })
 
 describe('existing config entry points stay intact', () => {

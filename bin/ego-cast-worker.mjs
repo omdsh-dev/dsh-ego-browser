@@ -30,7 +30,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 	enumerable: true
 }) : target, mod));
 var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/constants.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/constants.js
 var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const BINARY_TYPES = [
 		"nodebuffer",
@@ -52,7 +52,7 @@ var require_constants = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		NOOP: () => {}
 	};
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/buffer-util.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/buffer-util.js
 var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { EMPTY_BUFFER } = require_constants();
 	const FastBuffer = Buffer[Symbol.species];
@@ -151,7 +151,7 @@ var require_buffer_util = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/limiter.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/limiter.js
 var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const kDone = Symbol("kDone");
 	const kRun = Symbol("kRun");
@@ -201,7 +201,7 @@ var require_limiter = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Limiter;
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/permessage-deflate.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/permessage-deflate.js
 var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const zlib = __require("zlib");
 	const bufferUtil = require_buffer_util();
@@ -536,7 +536,7 @@ var require_permessage_deflate = /* @__PURE__ */ __commonJSMin(((exports, module
 		this[kCallback](err);
 	}
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/validation.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/validation.js
 var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { isUtf8 } = __require("buffer");
 	const { hasBlob } = require_constants();
@@ -731,7 +731,7 @@ var require_validation = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		};
 	} catch (e) {}
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/receiver.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/receiver.js
 var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Writable } = __require("stream");
 	const PerMessageDeflate = require_permessage_deflate();
@@ -1193,7 +1193,7 @@ var require_receiver = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	};
 	module.exports = Receiver;
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/sender.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/sender.js
 var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { Duplex } = __require("stream");
 	const { randomFillSync } = __require("crypto");
@@ -1690,7 +1690,7 @@ var require_sender = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		sender.onerror(err);
 	}
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/event-target.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/event-target.js
 var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { kForOnEventAttribute, kListener } = require_constants();
 	const kCode = Symbol("kCode");
@@ -1920,7 +1920,7 @@ var require_event_target = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		else listener.call(thisArg, event);
 	}
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/extension.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/extension.js
 var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -2065,7 +2065,7 @@ var require_extension = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		parse
 	};
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket.js
 var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const https = __require("https");
@@ -3057,7 +3057,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 		}
 	}
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/stream.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/stream.js
 var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	require_websocket();
 	const { Duplex } = __require("stream");
@@ -3172,7 +3172,7 @@ var require_stream = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = createWebSocketStream;
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/subprotocol.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/subprotocol.js
 var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const { tokenChars } = require_validation();
 	/**
@@ -3210,7 +3210,7 @@ var require_subprotocol = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	}
 	module.exports = { parse };
 }));
-// C:/Users/Fisfzy/.dsh/.external-plugins/ego-browser/node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket-server.js
+// node_modules/.pnpm/ws@8.21.3/node_modules/ws/lib/websocket-server.js
 var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const EventEmitter = __require("events");
 	const http = __require("http");

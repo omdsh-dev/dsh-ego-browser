@@ -14,7 +14,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="license GPL-3.0-only"></a>
 </p>
 
-> **仓库**：`github.com/omdsh-dev/dsh-ego-browser`｜当前版本 **v0.16.0**｜版本历史见 [CHANGELOG.md](CHANGELOG.md)｜详情页：[dshfind](https://dshfind.com/zh/plugins/Fisfzy/ego-browser)
+> **仓库**：`github.com/omdsh-dev/dsh-ego-browser`｜当前版本 **v0.17.0**｜版本历史见 [CHANGELOG.md](CHANGELOG.md)｜详情页：[dshfind](https://dshfind.com/zh/plugins/Fisfzy/ego-browser)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/omdsh-dev/dsh-ego-browser/master/docs/assets/panel-live-view.png"
@@ -74,7 +74,7 @@ cookie 值不出现在任何日志与输出中；导入是单次快照。配合�
 
 ```sh
 # 安装（任选一种；桌面端也可以走 插件 → 添加插件）
-dsh plugin --profile desktop add dsh-ego-browser@0.16.0
+dsh plugin --profile desktop add dsh-ego-browser@0.17.0
 ```
 
 1. 在 DSH 会话里说一句让 agent 用浏览器的话，例如：
@@ -139,6 +139,7 @@ dsh plugin --profile desktop add dsh-ego-browser@0.16.0
 
 ## ✨ 近期亮点
 
+- **v0.17.0**：**图标回归 + 只读 list 不再拉浏览器 + 设置页入口** —— 0.16.0 内联的 `data:` 图标被宿主判成非法元信息（插件卡片一行红字、图标不显示），已回退成包内相对路径并加契约测试；`ego_tabs({action:"list"})` 不再把没在运行的浏览器拉起来、也不再留下 `about:blank` 空窗口；配置多了一个「设置 › Agent 浏览器」入口；顶层 `engines.dsh` 显式声明，交付卡片改走 `agents.turnBoundaryOf` 以适配 DSH 0.3。
 - **v0.16.0**：**观察窗多页卡片 + 按需工具注入 + 无头模式** —— 每页一张带完整工具栏的卡片，另有「全部页面」缩略图总览、其他会话只读、按页人机验证；新增 `toolProfile: auto`（常驻 8 个核心工具，首次使用后自动补齐其余，空闲时工具定义省约 71%）、`headless` 设置、面板「释放浏览器」与按会话新建页面；同时修掉四个面板/worker 缺陷。
 - **v0.15.4**：**macOS 孤儿浏览器 + 面板空白 + 会话空间**——darwin 改用进程枚举精确清理抢占 profile 的 Chrome（不再删锁不杀进程）；`browser.json` 缺失时 worker 回退 `DevToolsActivePort` 恢复画面；`ego_space_open` 不再把模型赶进所有会话共享的 `default`。
 - **v0.15.3**：**DSH Desktop 0.2.3+ 侧栏鉴权修复**——适配新版 web server 的路由级鉴权：宿主已放行的请求（带 admitted peer）不再被旧 cookie 检查拒绝，旧宿主仍保留 cookie 兜底。
@@ -275,7 +276,7 @@ Chrome came up on port 6668 but exposed no WebSocket URL within 20000ms
 **方式 B：命令行（npm，推荐）**：
 
 ```sh
-dsh plugin --profile <profile> add dsh-ego-browser@0.16.0
+dsh plugin --profile <profile> add dsh-ego-browser@0.17.0
 dsh plugin --profile <profile> list                 # 应看到 dsh-ego-browser
 # 升级
 dsh plugin --profile <profile> add dsh-ego-browser@latest
@@ -285,7 +286,7 @@ dsh plugin --profile <profile> add dsh-ego-browser@latest
 
 ```sh
 dsh plugin --profile <profile> add https://github.com/omdsh-dev/dsh-ego-browser.git
-dsh plugin --profile <profile> add ./dsh-ego-browser-0.16.0.tgz
+dsh plugin --profile <profile> add ./dsh-ego-browser-0.17.0.tgz
 ```
 
 > **从旧版本升级（DSH Desktop 2.0.5+）**：本插件包名是 **`dsh-ego-browser`**（非 `@dsh-external/ego-browser`）。DSH Desktop 2.0.5 起增加了「profile 依赖名 == 包实际 name」的一致性校验，若 profile 仍用旧名 `@dsh-external/ego-browser` 引用，启动会挂进恢复模式（`profile package identity is invalid for @dsh-external/ego-browser`）。升级到 2.0.5 后请把 profile 的 `package.json` 依赖键 **和** `dsh.profile.bundles` 条目**两处**都改为 `dsh-ego-browser`：
@@ -318,7 +319,7 @@ dsh plugin --profile <profile> add ./dsh-ego-browser-0.16.0.tgz
 
 ```sh
 pkg install chromium            # Termux x11 仓库；约 159 MB deb / 644 MB 安装后
-dsh plugin --profile <profile> add dsh-ego-browser@0.16.0
+dsh plugin --profile <profile> add dsh-ego-browser@0.17.0
 ```
 
 - `chromium-browser` 已在 `COMMON_CHROME_BINS` 中，`ego_doctor` 会自动探测 `/data/data/com.termux/files/usr/bin/chromium-browser`，**无需**设置 `chromePath`

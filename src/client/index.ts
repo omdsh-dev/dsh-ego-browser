@@ -1354,6 +1354,21 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		 * 复刻它的"idle 时触发 load"这一步，表单本体仍是同一个 EgoBrowserForm。
 		 */
 		function EgoBrowserSettingsSection(props) {
+			// The settings shell renders a `settings.section` entry with the locale
+			// `t` plus whatever this entry's `inject` returned. Both are documented
+			// host behaviour, but a section that throws takes the whole settings
+			// pane with it — so the hooks live in a child that is only mounted once
+			// those props actually arrived, and anything else degrades to a hint.
+			if (typeof props.t !== 'function' || !props.controller || typeof props.useSnapshot !== 'function') {
+				return h('p', { className: 'dsh-ego-card__desc' },
+					'dsh-ego-browser: settings are unavailable in this host — open 插件 › dsh-ego-browser › ego-browser to edit the config.',
+				)
+			}
+			return h(EgoBrowserSettingsBody, props)
+		}
+
+		/** Body of the settings-page section; rendered only with a complete face. */
+		function EgoBrowserSettingsBody(props) {
 			var t = props.t
 			var controller = props.controller
 			var useSnapshot = props.useSnapshot

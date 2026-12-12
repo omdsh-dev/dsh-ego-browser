@@ -2,33 +2,6 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
-## [Unreleased] — 接管本机 ego lite（#132）
-
-### 新增
-- **接管模式 `runtimeMode: egoLite`**（#132）：本机装了官方 ego lite 并正在用时，不再另起一个受管 Chromium，而是直接驱动那个应用——同一个窗口、同一个 Profile、登录态直接可用。设置页「运行时」可选「内置浏览器 / 接管 ego lite」，`egoLitePath` 留空则自动发现（Windows 取 `C:\Program Files\Citro Labs\ego lite\Application\<版本>\ego-browser.exe` 里版本号最大的那个）。
-  - 随包新增 `bin/ego-lite-bridge.mjs`（由 `src/worker/ego-lite-bridge.ts` 构建）：把插件的 `nodejs` 子命令翻译成 `ego-browser.exe nodejs --sdk-path <内置 SDK>`，并把 SDK 打在 **stderr** 上的哨兵行镜像回 stdout；`--open` / `--stop` 一律 no-op，所以插件**不会**关掉用户自己的应用；`--serve` 明确拒绝（接管模式没有常驻执行器，插件会自动关掉该设置）。
-  - 接管模式没有 `browser.json`，所以 #134 的只读探测改为**向应用提问**（经桥发一条 `taskSpaces.list()`，2s TTL 缓存）；否则每次 `ego_tabs` 都会误报"浏览器未运行"。
-  - 官方 SDK 的 `browser.listTabs()` 是任务空间级的，所以接管模式下 `list` 会 pin 一个空间（内置运行时仍保持 #134 的"只读不建空间"）。
-  - `ego_status` 增加 `runtime` 与 `egoLite: { cli, configured, reachable }`。
-- 设置项：`runtimeMode`（bundled / egoLite）、`egoLitePath`；客户端表单、TUI `x-dsh-tui` 清单、中英文案同步。
-
-### 测试
-- 新增 `tests/ego-lite-bridge.test.ts`（13 例：argv 翻译、`--serve` 拒绝、哨兵镜像、`--stop`/`--open` 不 spawn、SDK 路径解析）、`tests/ego-lite-discovery.test.ts`（9 例：版本目录按数字排序、跳过 `Current`、`Program Files (x86)`、macOS/Linux 候选、缺目录不炸）、`tests/takeover-wiring.test.ts`（10 例：接管探测、stop no-op、`ego_status` 报告、内置路径不变）。
-- 全量 **901 passed / 8 skipped**；两份 `tsc --noEmit` exit 0。
-- **真机验证**（ego lite 0.6.5.30 正在运行，逐个跑全部 37 个工具）：**33/37 返回 ok**，平均 250–450ms/次；`ego_download` / `ego_upload` / `ego_drag` / `ego_script` / `ego_cli` / `ego_cdp` 全部可用。剩余 4 项见「已知限制」。
-- 失败态验证：把 `EGO_LITE_BIN` 指向不存在的路径，工具返回 `BROWSER_DOWN` + 指向 ego lite 的提示（此前会被判成 `LOCATOR_NOT_FOUND` 并诱导模型去找 selector）。
-
-### 已知限制（实测 ego lite 0.6.5.30）
-- **`ego_screenshot` 要求 ego lite 窗口可见**：窗口被遮住时 SDK 的 `Page.captureScreenshot` 挂到 15s 超时；切到前台后同一调用 0.4s 成功，产出正常 PNG。
-- **`ego_wait_for_response` 不可用**：SDK 的 `page.waitForResponse` 观察不到应用流量，页面确实发过请求也一直等到 10s 超时。
-- **`ego_cdp` 只覆盖应用总线接通的域**：`Page.*` / `DOM.*` / `Network.*` 可用；`Browser.*` / `Target.*` 报 `… wasn't found`。
-- **观察窗无画面**：采集链路盯的是插件自己启动的浏览器。
-- **`ego_auth_flush` 返回 `no live browser`**：接管时 Cookie 由 ego lite 自己管理。
-- **`ego_tabs list` 会 pin 任务空间**：SDK 的 `browser.listTabs()` 是空间级的；内置运行时保持 #134 的只读行为。
-
-### 致谢
-接管方案的可行性、`--sdk-path` 桥接思路与四个缺口的清点来自 #132 @Unicuex。
-
 ## [0.17.0] - 2026-12-12 — 图标元信息回归、只读 list 不再拉起浏览器、设置页入口、0.3 兼容声明
 
 ### 修复

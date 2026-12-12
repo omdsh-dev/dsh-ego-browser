@@ -83,7 +83,7 @@ const HINTS: Record<EgoFailureCode, string> = {
   STALE_REF:
     '快照代次已过期：先 ego_snapshot 取新快照，再用新的 ref/loc 操作；不要复用旧 ref。',
   BROWSER_DOWN:
-    '浏览器不可用：跑 ego_doctor 体检；等待冷启动或重启后再试。接管模式下先确认 ego lite 正在运行（ego_status 会给出 CLI 路径与可达性）。',
+    '浏览器不可用：跑 ego_doctor 体检；等待冷启动或重启后再试。',
   NO_PAYLOAD:
     '脚本没有产生结果：先用 ego_page_info 确认页面状态，再重试。',
   INVALID_ARGS:
@@ -145,14 +145,6 @@ export function classifyEgoFailure(tool: string, error: string): EgoFailure {
     code = 'SCRIPT_ERROR'
   } else if (/captcha|human verification|turnstile|recaptcha|hcaptcha/i.test(message)) {
     code = 'CAPTCHA'
-  } else if (
-    // #132: takeover mode fails at startup when the ego lite app is missing or
-    // closed. Every message the bridge writes carries this prefix, and they
-    // contain "not found" / "not running", so without this branch they land in
-    // LOCATOR_NOT_FOUND and the hint sends the model hunting for a selector.
-    /ego-lite takeover\b/i.test(message)
-  ) {
-    code = 'BROWSER_DOWN'
   } else if (/native dialog|javascript dialog|dialog (is|was) (open|blocking)|blocked by a dialog/i.test(message)) {
     code = 'DIALOG_BLOCKING'
   } else if (/timed? ?out|timeout|deadline exceeded/i.test(message)) {

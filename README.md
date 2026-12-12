@@ -205,39 +205,7 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.0
 | 元素级截图 | 支持 | 官方可能只能整页 |
 | Windows | 社区移植，实验性；失败需按下方排查 | 以官方 ego lite 为准 |
 
-### 接管模式（`runtimeMode: egoLite`，0.18 起）
-
-如果你本机装了官方 ego lite 并且平时就在用它，**不需要自己写桥**：设置页「运行时」选「接管 ego lite」即可。插件会用随包分发的 `bin/ego-lite-bridge.mjs` 驱动那个**正在运行的应用**——同一个窗口、同一个 Profile、登录态直接可用，不会再另起一个空浏览器。
-
-| | 内置浏览器（默认） | 接管 ego lite |
-|---|---|---|
-| 浏览器 | 插件自己拉起的受管 Chromium | 你正在用的 ego lite 应用 |
-| 登录态 | 需要 `ego_login_import` 或手动登录 | 直接复用（就是你自己的 Profile） |
-| 观察窗画面 | 有（插件采集自己的浏览器） | **无**——画面在 ego lite 应用里看 |
-| `--serve` 常驻执行器 | 支持 | 不支持（会自动关掉） |
-| 插件关闭 / 空闲回收 | 会停掉自己的浏览器 | **不会**关闭 ego lite |
-| 自动发现 | — | Windows：`C:\Program Files\Citro Labs\ego lite\Application\<版本>\ego-browser.exe`；也可用 `egoLitePath` 显式指定 |
-
-```yaml
-# cordis.patch.yml
-- id: ego-browser
-  name: "dsh-ego-browser"
-  config:
-    runtimeMode: egoLite        # 默认 bundled
-    egoLitePath: ''             # 留空 = 自动发现
-```
-
-已知限制（实测 ego lite 0.6.5.30，37 个工具逐个跑过）：
-
-- **`ego_screenshot` 要求 ego lite 窗口可见**：窗口被其他窗口遮住时官方 SDK 的 `Page.captureScreenshot` 会挂到超时（实测 15s 失败）；把 ego lite 切到前台后同一调用 0.4s 成功并产出正常 PNG（6.5 KB，PNG 魔数正确）。后台跑任务时要么让窗口保持可见，要么用 DOM 类工具（`ego_snapshot` / `ego_read_element`）代替视觉证据。
-- **`ego_wait_for_response` 不可用**：官方 SDK 的 `page.waitForResponse` 观察不到应用的网络流量，实测即使页面确实发出了请求也一直等到 10s 超时。需要等响应时改用 `ego_wait_for_selector` / `ego_verify`，或在 `ego_script` 里自己轮询 `page.evaluate`。
-- **`ego_cdp` 只覆盖应用总线接通的域**：`Page.*` / `DOM.*` / `Network.*` 实测可用（`Page.getLayoutMetrics`、`DOM.getDocument`、`Network.enable` 均成功），`Browser.*` / `Target.*` 会报 `… wasn't found`——接管时插件拿到的是应用给的那条标签页连接，不是浏览器级会话。
-- **观察窗拿不到画面**：它的采集链路盯的是插件自己启动的浏览器。接管时去 ego lite 应用里看。
-- **`ego_tabs list` 会 pin 当前会话的任务空间**：官方 SDK 的 `browser.listTabs()` 是空间级的，不选空间会报 `Task space not selected`。内置运行时仍然是只读不建空间（#134）。
-- **`ego_auth_flush` 无意义**：接管时 Cookie 由 ego lite 自己管，插件没有它的写入路径，调用返回 `no live browser`。
-- 用户自己（`ownership=user`）的空间仍受隔离，插件碰不到。
-
-**`egoBin` 是被 `node` 执行的脚本，不是浏览器可执行文件。** 设置页「运行时脚本（egoBin）」留空即使用内置运行时；填入 `.exe` / `.cmd` / `.bat` 会被拒绝并提示原因。接管模式会自动使用随包的桥；只有在你要接**别的** CLI 时才需要自己写 Node 桥脚本（实现 `nodejs` 子命令、`@@DSH_RESULT@@` 哨兵、以及插件期望的 `browser` / `ego` 方法），例如：
+**`egoBin` 是被 `node` 执行的脚本，不是浏览器可执行文件。** 设置页「运行时脚本（egoBin）」留空即使用内置运行时；填入 `.exe` / `.cmd` / `.bat` 会被拒绝并提示原因。若要接官方 ego lite，需要写一个 Node 桥脚本（实现 `nodejs` 子命令、`@@DSH_RESULT@@` 哨兵、以及插件期望的 `browser` / `ego` 方法），例如：
 
 ```yaml
 # cordis.patch.yml

@@ -61,7 +61,6 @@ import { registerEgoBrowserGateway } from './gateway.ts'
 import { ResidentProcess, ResidentNotRunningError, type ResidentFrame } from './resident.ts'
 import { getSharedFfmpegInstallationManager } from './ffmpeg-installation.ts'
 import { SENTINEL, j, str, num, bool, readAll, SAFE_FN, parseJsonArg, asStringArray } from './util.ts'
-import { bridgeScriptPath, discoverEgoLiteBinary, packageRootFromModuleUrl } from './ego-lite.ts'
 import type { AttachmentStoreLike, EgoContext, ImageAttachmentRefLike, RawConfig, ResolvedConfig, SubprocessService, ToolExec, WebServerLike } from './types.ts'
 
 export const name = 'ego-browser'
@@ -92,14 +91,6 @@ const VENDORED_EGO_BIN = fileURLToPath(
   new URL('../runtime/ego-linux/bin/ego-browser.mjs', import.meta.url),
 )
 const DEFAULT_EGO_BIN = VENDORED_EGO_BIN
-/**
- * The takeover bridge (#132) used as `egoBin` when `runtimeMode = egoLite`.
- *
- * Resolved from this module's own URL: `lib/index.js` and `src/index.ts` both sit
- * one level below the package root, so the same expression works for the built
- * bundle and for tests.
- */
-const PACKAGE_TAKEOVER_BRIDGE = bridgeScriptPath(packageRootFromModuleUrl(import.meta.url))
 const DEFAULT_SPACE = 'dsh-agent'
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 const DEFAULT_GRACE_MS = 15_000
@@ -665,16 +656,6 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
   if (env.EGO_LINUX_HEADLESS === undefined && cfg?.headless === true) {
     env.EGO_LINUX_HEADLESS = '1'
   }
-  // #132: takeover mode. The bridge needs the CLI path explicitly — it runs as a
-  // plain Node script and cannot re-derive the plugin's settings. A user-set
-  // EGO_LITE_BIN wins, and an explicit `egoLitePath` beats discovery; when
-  // neither yields a path the bridge reports it, which is clearer than failing
-  // the spawn here.
-  if (env.EGO_LITE_BIN === undefined && cfg?.runtimeMode === 'egoLite') {
-    const configured = typeof cfg.egoLitePath === 'string' ? cfg.egoLitePath.trim() : ''
-    const resolved = configured !== '' ? configured : discoverEgoLiteBinary({ platform, env: baseEnv })
-    if (resolved !== undefined && resolved !== '') env.EGO_LITE_BIN = resolved
-  }
   // User-configured extra Chrome args (settings field `chromeArgs`). Bridge to
   // EGO_LINUX_EXTRA_ARGS, which the vendored runtime's launch() spreads into
   // the Chrome argv. A user-set env var wins (escape hatch for power users).
@@ -801,9 +782,6 @@ export function shouldReapBrowser(nowMs: number, lastActivityMs: number, idleTim
  * watch panel. --open stops+relaunches when headless, so give it real time.
  */
 async function openAgentWindow(ctx: EgoContext, cfg: EgoRuntimeConfig): Promise<{ ok: boolean; error?: string }> {
-  // #132: in takeover mode the ego lite app is the window — spawning `--open`
-  // would either no-op or, worse, ask the CLI to boot a second instance.
-  if (cfg.runtimeMode === 'egoLite') return { ok: true }
   try {
     const handle = ctx.subprocess.spawn({
       argv: [process.execPath, cfg.egoBin, '--open'],
@@ -833,7 +811,7 @@ export interface StopAgentBrowserResult {
   /** True only when a live browser was confirmed gone after `--stop`. */
   stopped: boolean
   /** Why nothing was stopped when that is not an error. */
-  reason?: 'not-running' | 'takeover'
+  reason?: 'not-running'
   error?: string
 }
 
@@ -861,11 +839,6 @@ export async function stopAgentBrowser(
   cfg: { egoBin: string } & Partial<ResolvedConfig>,
   { settleMs = 0, beforeStop }: StopAgentBrowserOptions = {},
 ): Promise<StopAgentBrowserResult> {
-  // #132: in takeover mode the user's own ego lite app is the browser. Closing
-  // it because the plugin unmounted (or went idle) would be hostile, and
-  // `--stop` through the bridge is a deliberate no-op — so report the truth
-  // instead of pretending a stop happened.
-  if (cfg.runtimeMode === 'egoLite') return { ok: true, stopped: false, reason: 'takeover' }
   try {
     const e = process.env
     const isWin = process.platform === 'win32'
@@ -1066,10 +1039,6 @@ interface EgoRuntimeConfig {
   readonly useMockKeychain: boolean
   /** Run the agent browser headless (no window, no Dock icon). Read on every spawn; applies at the next cold start. */
   readonly headless: boolean
-  /** `bundled` (own Chromium) or `egoLite` (drive the running ego lite app, #132). */
-  readonly runtimeMode: 'bundled' | 'egoLite'
-  /** Explicit ego lite CLI path from the settings; empty = auto-detect. */
-  readonly egoLitePath: string
   readonly captureBackend: ResolvedConfig['captureBackend']
   readonly streamProfile: ResolvedConfig['streamProfile']
   readonly cdpFps: number
@@ -1691,21 +1660,10 @@ export const tabsScript = (opts: {
   targetId?: string
   url?: string
   space: string | number
-  /**
-   * Force the space pin for a read-only `list`.
-   *
-   * #132: the official ego lite SDK scopes `browser.listTabs()` to a task space
-   * and throws `Task space not selected` without one, so takeover mode has to
-   * select (or create) the space before listing. In the bundled runtime the pin
-   * is what creates the space AND its blank tab, which is exactly what #134
-   * removed — so this stays opt-in per runtime.
-   */
-  pinSpace?: boolean
 }): string => {
   // list must stay side-effect free even when the runtime would happily
   // create the space (and its blank anchor tab) for it.
-  const pinList = opts.pinSpace === true
-  const space = opts.action === 'list' && !pinList ? '' : useSpace(opts.space)
+  const space = opts.action === 'list' ? '' : useSpace(opts.space)
   const action = opts.action
   const targetId = opts.targetId ?? ''
   const url = opts.url ?? ''
@@ -2328,69 +2286,6 @@ export function resetTabsListBrowserProbeForTests(): void {
   tabsListBrowserProbe = readBrowserStateWithFallback
 }
 
-/**
- * How long a takeover reachability answer is reused.
- *
- * Every check spawns a Node process through the bridge (~200-300ms), and
- * `ego_status` / the panel ask far more often than the app's state changes.
- */
-const TAKEOVER_PROBE_TTL_MS = 2000
-let takeoverProbeCache: { at: number; running: boolean } | null = null
-
-/** @internal exported for tests */
-export function resetTakeoverProbeForTests(): void {
-  takeoverProbeCache = null
-}
-
-/**
- * One-line probe for takeover mode: ask the ego lite app whether it answers.
- *
- * `taskSpaces.list()` is the cheapest call that needs no selected task space, so
- * answering "are you there?" never mutates the user's browser.
- */
-export const TAKEOVER_PROBE_SCRIPT =
-  `try { const __spaces = await taskSpaces.list(); ` +
-  `console.log('${SENTINEL}' + JSON.stringify({ ok: true, spaces: (__spaces || []).length })) } ` +
-  `catch (e) { console.log('${SENTINEL}' + JSON.stringify({ ok: false, error: String((e && e.message) || e) })) }\n`
-
-/** True when the official ego lite app answers through the bridge. */
-async function probeEgoLiteApp(ctx: EgoContext, cfg: EgoRuntimeConfig): Promise<boolean> {
-  const cached = takeoverProbeCache
-  if (cached !== null && Date.now() - cached.at < TAKEOVER_PROBE_TTL_MS) return cached.running
-  let running = false
-  try {
-    const handle = ctx.subprocess.spawn({
-      argv: [process.execPath, cfg.egoBin, 'nodejs'],
-      cwd: process.cwd(),
-      env: resolveEgoEnv(cfg),
-      stdio: {
-        stdin: { data: TAKEOVER_PROBE_SCRIPT },
-        stdout: { maxBytes: 4096 },
-        stderr: { maxBytes: 4096 },
-      },
-      graceMs: 8_000,
-    })
-    const outcome = await handle.done
-    running = outcome.exitCode === 0 && readAll(handle.collected.stdout).includes(SENTINEL)
-  } catch {
-    running = false
-  }
-  takeoverProbeCache = { at: Date.now(), running }
-  return running
-}
-
-/**
- * Mode-aware "is there a browser to talk to?".
- *
- * The bundled runtime answers from `browser.json`; takeover has no state file at
- * all, so asking the app is the only honest answer — otherwise the #134
- * read-only guard would report every takeover call as "browser not running".
- */
-async function probeRuntimeReachable(ctx: EgoContext, cfg: EgoRuntimeConfig): Promise<{ running: boolean }> {
-  if (cfg.runtimeMode === 'egoLite') return { running: await probeEgoLiteApp(ctx, cfg) }
-  return tabsListBrowserProbe()
-}
-
 interface EgoToolOptions {
   name: string
   description: string
@@ -2587,10 +2482,6 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     'rulesPrompt',
     'trajectory',
     'recordText',
-    // #132: selecting the runtime is a settings value like any other, and the
-    // bridge only carries keys listed here.
-    'runtimeMode',
-    'egoLitePath',
   ]
   const entry = Object.fromEntries(settingKeys.filter((key) => config[key] !== undefined).map((key) => [key, config[key]]))
   // DSH 0.1.7：可注册的 settings 命名空间被换成了 loader 条目上的配置文档，用户
@@ -2621,20 +2512,11 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     (config.defaultSpace as string | number | undefined) ?? DEFAULT_SPACE,
     () => resolveConfig(bridge.source() as RawConfig).sessionScopedSpaces,
   )
-const cfg: EgoRuntimeConfig = {
-    // #132: the binary is mode-dependent and the settings toggle must take
-    // effect on the next spawn (no plugin remount), so this is a live getter
-    // rather than a value captured at apply() time. An explicit egoBin always
-    // wins — that is the escape hatch for a user-supplied bridge.
-    get egoBin() {
-      const explicit = typeof (bridge.source() as { egoBin?: unknown }).egoBin === 'string'
-        ? ((bridge.source() as { egoBin?: string }).egoBin ?? '').trim()
-        : ''
-      if (explicit !== '') return explicit
-      return resolveConfig(bridge.source() as RawConfig).runtimeMode === 'egoLite'
-        ? PACKAGE_TAKEOVER_BRIDGE
-        : DEFAULT_EGO_BIN
-    },
+  const cfg: EgoRuntimeConfig = {
+    egoBin:
+      typeof config.egoBin === 'string' && config.egoBin !== ''
+        ? config.egoBin
+        : DEFAULT_EGO_BIN,
     configuredDefaultSpace: (config.defaultSpace as string | number | undefined) ?? DEFAULT_SPACE,
     spaceTracker,
     targetTracker: createTargetTracker(),
@@ -2667,9 +2549,6 @@ const cfg: EgoRuntimeConfig = {
     get useMockKeychain() { return resolveConfig(bridge.source() as RawConfig).useMockKeychain },
     // Read on every spawn via resolveEgoEnv, like useMockKeychain: it only matters when the browser cold-starts.
     get headless() { return resolveConfig(bridge.source() as RawConfig).headless },
-    // #132: read live so the settings toggle needs no remount.
-    get runtimeMode() { return resolveConfig(bridge.source() as RawConfig).runtimeMode },
-    get egoLitePath() { return resolveConfig(bridge.source() as RawConfig).egoLitePath },
     // Live getters: the viewport prelude is rebuilt for every call, so a GUI
     // edit takes effect on the next ego_* call without a restart.
     get viewportWidth() { return resolveConfig(bridge.source() as RawConfig).viewportWidth },
@@ -2899,8 +2778,6 @@ const cfg: EgoRuntimeConfig = {
   // close, and ego_auth_flush exists for explicit persistence.
   ctx.effect?.(() => {
     try {
-      // #132: takeover mode must never close the user's ego lite app on unmount.
-      if (cfg.runtimeMode === 'egoLite') return
       const handle = ctx.subprocess.spawn({
         argv: [process.execPath, cfg.egoBin, '--stop'],
         cwd: process.cwd(),
@@ -2945,8 +2822,6 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
             available: { type: 'boolean', required: true },
             path: { type: 'string' },
             exitCode: { type: 'integer' },
-            runtime: { type: 'string' },
-            egoLite: { type: 'object', additionalProperties: true },
             resident: { type: 'object', additionalProperties: true },
             rulesSummary: { type: 'string' },
             rulesPrompt: { type: 'object', additionalProperties: true },
@@ -2962,27 +2837,6 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
       timeoutMs: 25_000,
       execute: async (args: Record<string, unknown>) =>
         withEgoLock(() => observeEgoTool(cfg, 'ego_status', args, async () => {
-          // #132: `--status` through the bridge is a deliberate no-op, so asking
-          // the app is the only answer that means anything in takeover mode.
-          if (cfg.runtimeMode === 'egoLite') {
-            const running = await probeEgoLiteApp(ctx, cfg)
-            const exe = resolveEgoEnv(cfg).EGO_LITE_BIN ?? ''
-            return {
-              ok: true,
-              available: running,
-              path: cfg.egoBin,
-              exitCode: running ? 0 : 1,
-              runtime: cfg.runtimeMode,
-              egoLite: { cli: exe, configured: cfg.egoLitePath, reachable: running },
-              resident: residentDiagnostics(cfg),
-              rulesSummary: STATUS_RULES_SUMMARY,
-              rulesPrompt: {
-                enabled: cfg.rulesPrompt,
-                registered: rulesSectionRegistered,
-              },
-              help: 'ego_help discipline / errors',
-            }
-          }
           try {
             const handle = ctx.subprocess.spawn({
               argv: [process.execPath, cfg.egoBin, '--status'],
@@ -3002,7 +2856,6 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
               available: outcome.exitCode === 0 && out !== '',
               path: cfg.egoBin,
               exitCode: outcome.exitCode,
-              runtime: cfg.runtimeMode,
               resident: residentDiagnostics(cfg),
               rulesSummary: STATUS_RULES_SUMMARY,
               rulesPrompt: {
@@ -3857,9 +3710,6 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
           targetId: str(args.targetId, ''),
           url: str(args.url, ''),
           space: str(args.space, cfg.defaultSpace),
-          // #132: the official SDK lists tabs per task space, so takeover mode
-          // has to pin one. The bundled runtime keeps the side-effect-free list.
-          pinSpace: cfg.runtimeMode === 'egoLite',
         }),
       // #134: list is read-only, so a stopped browser must not be booted just
       // to answer it — answer inline instead of spawning the runtime CLI. The
@@ -3870,7 +3720,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
         if (str(args.action, 'list') !== 'list') return undefined
         let state: { running: boolean }
         try {
-          state = await probeRuntimeReachable(ctx, cfg)
+          state = await tabsListBrowserProbe()
         } catch {
           return undefined
         }

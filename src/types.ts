@@ -176,14 +176,6 @@ export interface ResolvedConfig {
   useMockKeychain: boolean
   /** Run the agent browser headless (no window, no Dock icon). Bridged to EGO_LINUX_HEADLESS unless the env var is already set. */
   headless: boolean
-  /**
-   * `bundled` = boot the plugin's own Chromium (default). `egoLite` = drive the
-   * already-running official ego lite app through the shipped Node bridge
-   * (issue #132): same window, same profile, logins included.
-   */
-  runtimeMode: 'bundled' | 'egoLite'
-  /** Explicit path to the ego lite CLI; empty = auto-detect the install. */
-  egoLitePath: string
   captureBackend: 'auto' | 'cdp' | 'ffmpeg'
   streamProfile: 'low' | 'balanced' | 'high'
   cdpFps: number

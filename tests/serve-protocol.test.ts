@@ -17,7 +17,7 @@
  * non-enumerable — so an entries-based snapshot silently fails to restore
  * exactly the properties a script is most likely to poison.
  */
-import { describe, it, expect } from "vitest";
+import { afterAll, describe, it, expect } from "vitest";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -130,7 +130,7 @@ function driveServe(
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, "--serve"], {
       cwd: process.cwd(),
-      env: { ...process.env, EGO_LINUX_CHROME: browserPath },
+      env: { ...process.env, EGO_LINUX_CHROME: browserPath, EGO_LINUX_HEADLESS: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -185,6 +185,26 @@ const hasBrowser = browserPath !== undefined
   && !(process.platform === "linux" && (process.env.DISPLAY ?? "").trim() === "" && process.env.EGO_LINUX_HEADLESS !== "1");
 
 describe.skipIf(!hasBrowser)("serve protocol", () => {
+  /**
+   * The integration layer boots a REAL browser through the shim, and the
+   * `--serve` child is torn down with `child.kill()` — on Windows that is
+   * TerminateProcess, so the runtime's own cleanup never runs and the browser it
+   * started survives the suite. A test run must not leave a browser window (or a
+   * stale browser.json) behind on the machine running it, so stop it here and
+   * ask for headless up front.
+   */
+  afterAll(async () => {
+    await new Promise<void>((resolve) => {
+      const stop = spawn(process.execPath, [CLI, "--stop"], {
+        cwd: process.cwd(),
+        env: { ...process.env, EGO_LINUX_CHROME: browserPath, EGO_LINUX_HEADLESS: "1" },
+        stdio: "ignore",
+      });
+      stop.on("exit", () => resolve());
+      stop.on("error", () => resolve());
+    });
+  });
+
   it("answers one frame per request, in order, carrying verbatim stdout", async () => {
     const { frames } = await driveServe([
       'console.log("@@DSH_RESULT@@" + JSON.stringify({ ok: true, n: 1 }))',
@@ -270,7 +290,7 @@ describe.skipIf(!hasBrowser)("serve protocol", () => {
   it("answers a malformed line with an error frame instead of dying", async () => {
     const child = spawn(process.execPath, [CLI, "--serve"], {
       cwd: process.cwd(),
-      env: { ...process.env, EGO_LINUX_CHROME: browserPath },
+      env: { ...process.env, EGO_LINUX_CHROME: browserPath, EGO_LINUX_HEADLESS: "1" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";

@@ -171,6 +171,48 @@
             },
             {
               "path": [
+                "runtimeMode"
+              ],
+              "label": "Browser runtime",
+              "kind": "select",
+              "hint": "Bundled boots the plugin's own Chromium. ego lite takeover drives the app you already have open (same window, same profile, logins available).",
+              "options": [
+                {
+                  "value": "bundled",
+                  "label": "Bundled"
+                },
+                {
+                  "value": "egoLite",
+                  "label": "ego lite takeover"
+                }
+              ],
+              "titles": {
+                "en": "Browser runtime",
+                "zh": "运行时"
+              },
+              "hintTitles": {
+                "en": "Bundled boots the plugin's own Chromium. ego lite takeover drives the app you already have open (same window, same profile, logins available).",
+                "zh": "内置浏览器 = 插件自己起一个 Chromium；接管 ego lite = 直接驱动你正在用的 ego lite（同窗口、同 Profile、登录态可用）。"
+              }
+            },
+            {
+              "path": [
+                "egoLitePath"
+              ],
+              "label": "ego lite CLI path",
+              "kind": "text",
+              "hint": "Takeover only. Empty means auto-detect the installed ego lite.",
+              "titles": {
+                "en": "ego lite CLI path",
+                "zh": "ego lite CLI 路径"
+              },
+              "hintTitles": {
+                "en": "Takeover only. Empty means auto-detect the installed ego lite.",
+                "zh": "仅接管模式使用；留空自动检测已安装的 ego lite。"
+              }
+            },
+            {
+              "path": [
                 "chromePath"
               ],
               "label": "Browser binary path",

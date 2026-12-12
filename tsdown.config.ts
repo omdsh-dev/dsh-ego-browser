@@ -95,4 +95,26 @@ const worker: UserConfig = {
   },
 }
 
-export default defineConfig([host, client, worker])
+/**
+ * Takeover bridge (#132): the `egoBin` stand-in used when the user points the
+ * plugin at the official ego lite app. It must stay a self-contained Node
+ * script, exactly like the worker, because the plugin spawns it as
+ * `node bin/ego-lite-bridge.mjs …`.
+ */
+const bridge: UserConfig = {
+  name: `${ID}/bridge`,
+  entry: { 'ego-lite-bridge': 'src/worker/ego-lite-bridge.ts' },
+  outDir: 'bin',
+  format: ['esm'],
+  platform: 'node',
+  target: 'es2024',
+  dts: false,
+  sourcemap: true,
+  clean: false,
+  external: [],
+  outputOptions: {
+    entryFileNames: 'ego-lite-bridge.mjs',
+  },
+}
+
+export default defineConfig([host, client, worker, bridge])

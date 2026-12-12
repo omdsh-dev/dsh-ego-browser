@@ -42,6 +42,12 @@ const prefs = {
   // starts. Headless has neither; the panel's "Pop out window" takes the browser over
   // visually whenever the user wants to see or drive it.
   headless: z.boolean().description('Run the agent browser headless: no window and no Dock icon. Use "Pop out window" in the Agent Browser panel to take over visually. Takes effect on the next browser cold start.'),
+  // #132: drive the official ego lite app the user already has open (same
+  // window, same profile, logins included) instead of booting a private
+  // Chromium. Needs the Node bridge shipped in bin/; the resident executor does
+  // not exist in that mode, so it is forced off.
+  runtimeMode: z.union(['bundled', 'egoLite']).description('bundled = the plugin boots its own Chromium (default). egoLite = take over the official ego lite app that is already running (same window, its profile, logins available).'),
+  egoLitePath: z.string().description('Path to the ego lite CLI (ego-browser.exe). Empty = auto-detect the installed app.'),
   captureBackend: backend.description('Capture backend: auto, cdp, or ffmpeg.'),
   streamProfile: profile.description('Capture quality profile.'),
   cdpFps: z.number().min(5).max(30).step(1).description('CDP preview FPS.'),
@@ -309,6 +315,11 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
     // keep their stronger at-rest encryption).
     useMockKeychain: typeof config.useMockKeychain === 'boolean' ? config.useMockKeychain : config.useMockKeychain === 'true' || config.useMockKeychain === '1' || config.useMockKeychain === 1,
     headless: typeof config.headless === 'boolean' ? config.headless : config.headless === 'true' || config.headless === '1' || config.headless === 1,
+    // #132: default is the bundled runtime, and any unreadable value falls back
+    // to it — a typo must never silently point the plugin at a browser the user
+    // did not ask it to drive.
+    runtimeMode: config.runtimeMode === 'egoLite' ? 'egoLite' : 'bundled',
+    egoLitePath: typeof config.egoLitePath === 'string' ? config.egoLitePath : '',
     // Default true: two sessions silently sharing one space was the root of
     // cross-session tab theft. Explicit opt-out keeps the old shared space.
     sessionScopedSpaces: typeof config.sessionScopedSpaces === 'boolean'

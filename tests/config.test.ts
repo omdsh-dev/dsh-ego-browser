@@ -12,6 +12,7 @@ describe("dual capture config", () => {
       residentExecutor: false, residentIdleMin: 30, tuiAutoOpenPanel: false, rulesPrompt: true,
       viewportWidth: 0, viewportHeight: 0, deviceScaleFactor: 0,
       useMockKeychain: false, headless: false, trajectory: false, recordText: false,
+      runtimeMode: "bundled", egoLitePath: "",
     });
   });
 
@@ -25,6 +26,7 @@ describe("dual capture config", () => {
       residentExecutor: false, residentIdleMin: 30, tuiAutoOpenPanel: false, rulesPrompt: true,
       viewportWidth: 0, viewportHeight: 0, deviceScaleFactor: 0,
       useMockKeychain: false, headless: false, trajectory: false, recordText: false,
+      runtimeMode: "bundled", egoLitePath: "",
     });
     expect(resolveConfig({ cdpFps: 15, castFpsCap: 30 }).cdpFps).toBe(15);
   });
@@ -41,6 +43,17 @@ describe("dual capture config", () => {
     expect(resolveConfig({ useMockKeychain: "true" as any }).useMockKeychain).toBe(true);
     expect(resolveConfig({ useMockKeychain: 1 as any }).useMockKeychain).toBe(true);
     expect(resolveConfig({ useMockKeychain: "false" as any }).useMockKeychain).toBe(false);
+  });
+
+  it("defaults the runtime to the bundled browser and only accepts the takeover value verbatim (#132)", () => {
+    expect(resolveConfig({}).runtimeMode).toBe("bundled");
+    expect(resolveConfig({ runtimeMode: "egoLite" }).runtimeMode).toBe("egoLite");
+    // A typo must never point the plugin at someone else's browser.
+    expect(resolveConfig({ runtimeMode: "egolite" as any }).runtimeMode).toBe("bundled");
+    expect(resolveConfig({ runtimeMode: "whatever" as any }).runtimeMode).toBe("bundled");
+    expect(resolveConfig({ sudoMode: "egoLite" } as any).runtimeMode).toBe("bundled");
+    expect(resolveConfig({}).egoLitePath).toBe("");
+    expect(resolveConfig({ egoLitePath: "C:/ego/ego-browser.exe" }).egoLitePath).toBe("C:/ego/ego-browser.exe");
   });
 
   it("parses headless as an opt-in boolean", () => {

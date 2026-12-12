@@ -14,13 +14,17 @@
 
 ### 测试
 - 新增 `tests/ego-lite-bridge.test.ts`（13 例：argv 翻译、`--serve` 拒绝、哨兵镜像、`--stop`/`--open` 不 spawn、SDK 路径解析）、`tests/ego-lite-discovery.test.ts`（9 例：版本目录按数字排序、跳过 `Current`、`Program Files (x86)`、macOS/Linux 候选、缺目录不炸）、`tests/takeover-wiring.test.ts`（10 例：接管探测、stop no-op、`ego_status` 报告、内置路径不变）。
-- 全量 **899 passed / 8 skipped**；两份 `tsc --noEmit` exit 0。
-- **真机验证**（ego lite 0.6.5.30 正在运行）：桥的 `nodejs` 返回哨兵且 exit 0，`--stop` 后应用仍在运行，12 个代表性工具脚本里 11 个端到端跑通。
+- 全量 **901 passed / 8 skipped**；两份 `tsc --noEmit` exit 0。
+- **真机验证**（ego lite 0.6.5.30 正在运行，逐个跑全部 37 个工具）：**33/37 返回 ok**，平均 250–450ms/次；`ego_download` / `ego_upload` / `ego_drag` / `ego_script` / `ego_cli` / `ego_cdp` 全部可用。剩余 4 项见「已知限制」。
+- 失败态验证：把 `EGO_LITE_BIN` 指向不存在的路径，工具返回 `BROWSER_DOWN` + 指向 ego lite 的提示（此前会被判成 `LOCATOR_NOT_FOUND` 并诱导模型去找 selector）。
 
-### 已知限制
-- **`ego_screenshot` 在接管模式超时**：官方 SDK 的 `Page.captureScreenshot` 挂住（`CDP request timed out`），与应用当前是否显示该标签页有关。DOM 类工具不受影响。
-- **观察窗无画面**：它的采集链路盯的是插件自己启动的浏览器。
-- 用户所有的任务空间（`ownership=user`）仍受隔离，插件不接管。
+### 已知限制（实测 ego lite 0.6.5.30）
+- **`ego_screenshot` 要求 ego lite 窗口可见**：窗口被遮住时 SDK 的 `Page.captureScreenshot` 挂到 15s 超时；切到前台后同一调用 0.4s 成功，产出正常 PNG。
+- **`ego_wait_for_response` 不可用**：SDK 的 `page.waitForResponse` 观察不到应用流量，页面确实发过请求也一直等到 10s 超时。
+- **`ego_cdp` 只覆盖应用总线接通的域**：`Page.*` / `DOM.*` / `Network.*` 可用；`Browser.*` / `Target.*` 报 `… wasn't found`。
+- **观察窗无画面**：采集链路盯的是插件自己启动的浏览器。
+- **`ego_auth_flush` 返回 `no live browser`**：接管时 Cookie 由 ego lite 自己管理。
+- **`ego_tabs list` 会 pin 任务空间**：SDK 的 `browser.listTabs()` 是空间级的；内置运行时保持 #134 的只读行为。
 
 ### 致谢
 接管方案的可行性、`--sdk-path` 桥接思路与四个缺口的清点来自 #132 @Unicuex。

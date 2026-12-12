@@ -227,11 +227,14 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.0
     egoLitePath: ''             # 留空 = 自动发现
 ```
 
-已知限制（实测 ego lite 0.6.5.30）：
+已知限制（实测 ego lite 0.6.5.30，37 个工具逐个跑过）：
 
-- **`ego_screenshot` 会超时**：官方 SDK 的 `Page.captureScreenshot` 在应用当前不显示该标签页时会挂住（`CDP request timed out`）。DOM 类工具（`ego_snapshot` / `ego_page_info` / `ego_read_text`）不受影响；要视觉证据暂时到应用里自己截。
+- **`ego_screenshot` 要求 ego lite 窗口可见**：窗口被其他窗口遮住时官方 SDK 的 `Page.captureScreenshot` 会挂到超时（实测 15s 失败）；把 ego lite 切到前台后同一调用 0.4s 成功并产出正常 PNG（6.5 KB，PNG 魔数正确）。后台跑任务时要么让窗口保持可见，要么用 DOM 类工具（`ego_snapshot` / `ego_read_element`）代替视觉证据。
+- **`ego_wait_for_response` 不可用**：官方 SDK 的 `page.waitForResponse` 观察不到应用的网络流量，实测即使页面确实发出了请求也一直等到 10s 超时。需要等响应时改用 `ego_wait_for_selector` / `ego_verify`，或在 `ego_script` 里自己轮询 `page.evaluate`。
+- **`ego_cdp` 只覆盖应用总线接通的域**：`Page.*` / `DOM.*` / `Network.*` 实测可用（`Page.getLayoutMetrics`、`DOM.getDocument`、`Network.enable` 均成功），`Browser.*` / `Target.*` 会报 `… wasn't found`——接管时插件拿到的是应用给的那条标签页连接，不是浏览器级会话。
 - **观察窗拿不到画面**：它的采集链路盯的是插件自己启动的浏览器。接管时去 ego lite 应用里看。
 - **`ego_tabs list` 会 pin 当前会话的任务空间**：官方 SDK 的 `browser.listTabs()` 是空间级的，不选空间会报 `Task space not selected`。内置运行时仍然是只读不建空间（#134）。
+- **`ego_auth_flush` 无意义**：接管时 Cookie 由 ego lite 自己管，插件没有它的写入路径，调用返回 `no live browser`。
 - 用户自己（`ownership=user`）的空间仍受隔离，插件碰不到。
 
 **`egoBin` 是被 `node` 执行的脚本，不是浏览器可执行文件。** 设置页「运行时脚本（egoBin）」留空即使用内置运行时；填入 `.exe` / `.cmd` / `.bat` 会被拒绝并提示原因。接管模式会自动使用随包的桥；只有在你要接**别的** CLI 时才需要自己写 Node 桥脚本（实现 `nodejs` 子命令、`@@DSH_RESULT@@` 哨兵、以及插件期望的 `browser` / `ego` 方法），例如：

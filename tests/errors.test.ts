@@ -22,6 +22,30 @@ describe('classifyEgoFailure', () => {
     expect(failure.retry).toBe('retry')
   })
 
+  it('classifies a missing takeover CLI as BROWSER_DOWN, not a missing element (#132)', () => {
+    // The message contains "not found", which the locator branch would otherwise
+    // claim — and its hint would send the model hunting for a selector.
+    const missingCli = classifyEgoFailure(
+      'ego_page_info',
+      'ego-browser exited with code 1\n--- ego-browser stderr (tail) ---\nego-lite takeover: ego lite CLI not found at C:/nonexistent/ego-browser.exe',
+    )
+    expect(missingCli.code).toBe('BROWSER_DOWN')
+    expect(missingCli.retry).not.toBe('never')
+    expect(missingCli.hint).toContain('ego lite')
+
+    expect(
+      classifyEgoFailure('ego_page_info', 'ego-lite takeover: EGO_LITE_BIN is not set and no ego lite install was found').code,
+    ).toBe('BROWSER_DOWN')
+    // The resident-executor refusal is also a takeover startup failure.
+    expect(
+      classifyEgoFailure('ego_tabs', 'ego-lite takeover does not support the resident executor (--serve)').code,
+    ).toBe('BROWSER_DOWN')
+  })
+
+  it('still reads a real missing element as LOCATOR_NOT_FOUND', () => {
+    expect(classifyEgoFailure('ego_click', 'Element not found: .no-such-element').code).toBe('LOCATOR_NOT_FOUND')
+  })
+
   it('maps a locator timeout to reobserve with actionSent for an action tool', () => {
     const failure = classifyEgoFailure('ego_click', 'Timeout 3000ms exceeded waiting for locator')
     expect(failure.code).toBe('TIMEOUT')

@@ -41,7 +41,7 @@ function planBridge(argv, sdkPath) {
 		const rest = argv.slice(1);
 		if (rest.includes("--serve")) return {
 			kind: "reject",
-			message: "ego-lite takeover does not support the resident executor (--serve); set residentExecutor=false"
+			message: "ego-lite takeover: the resident executor (--serve) is not supported; set residentExecutor=false"
 		};
 		return {
 			kind: "run",

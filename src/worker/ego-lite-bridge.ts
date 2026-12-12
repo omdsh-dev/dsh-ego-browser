@@ -49,7 +49,7 @@ export function planBridge(argv: readonly string[], sdkPath: string): BridgePlan
       return {
         kind: 'reject',
         message:
-          'ego-lite takeover does not support the resident executor (--serve); set residentExecutor=false',
+          'ego-lite takeover: the resident executor (--serve) is not supported; set residentExecutor=false',
       }
     }
     return { kind: 'run', args: ['nodejs', '--sdk-path', sdkPath, ...rest] }

@@ -46,13 +46,14 @@ describe('ego_tabs script codegen (#88)', () => {
     expect(compiles(script)).toBeNull()
   })
 
-  it.each(ACTIONS)('declares the space pin exactly once for $action', ({ action, args }) => {
+  it.each(ACTIONS)('declares the space pin per action ($action, #134)', ({ action, args }) => {
     const script = tabsScript({ action, space: 'dsh-agent-probe', ...args })
-    expect(countTaskDecls(script)).toBe(1)
+    // list is read-only and must not create the space just to read the tab table.
+    expect(countTaskDecls(script)).toBe(action === 'list' ? 0 : 1)
   })
 
   it('pins the space before the capability guard and outside both branches', () => {
-    const script = tabsScript({ action: 'list', space: 'dsh-agent-probe' })
+    const script = tabsScript({ action: 'switch', targetId: 'T', space: 'dsh-agent-probe' })
     const decl = script.indexOf('const task =')
     expect(decl).toBe(0)
     expect(script.indexOf('if (typeof browser')).toBeGreaterThan(decl)

@@ -14,7 +14,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="license GPL-3.0-only"></a>
 </p>
 
-> **仓库**：`github.com/omdsh-dev/dsh-ego-browser`｜当前版本 **v0.17.0**｜版本历史见 [CHANGELOG.md](CHANGELOG.md)｜详情页：[dshfind](https://dshfind.com/zh/plugins/Fisfzy/ego-browser)
+> **仓库**：`github.com/omdsh-dev/dsh-ego-browser`｜当前版本 **v0.17.1**｜版本历史见 [CHANGELOG.md](CHANGELOG.md)｜详情页：[dshfind](https://dshfind.com/zh/plugins/Fisfzy/ego-browser)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/omdsh-dev/dsh-ego-browser/master/docs/assets/panel-live-view.png"
@@ -74,7 +74,7 @@ cookie 值不出现在任何日志与输出中；导入是单次快照。配合�
 
 ```sh
 # 安装（任选一种；桌面端也可以走 插件 → 添加插件）
-dsh plugin --profile desktop add dsh-ego-browser@0.17.0
+dsh plugin --profile desktop add dsh-ego-browser@0.17.1
 ```
 
 1. 在 DSH 会话里说一句让 agent 用浏览器的话，例如：
@@ -205,6 +205,33 @@ dsh plugin --profile desktop add dsh-ego-browser@0.17.0
 | 元素级截图 | 支持 | 官方可能只能整页 |
 | Windows | 社区移植，实验性；失败需按下方排查 | 以官方 ego lite 为准 |
 
+### 接官方 ego lite：两个设置 + 一个桥（#132）
+
+不需要开关，也不需要额外插件：写一个 Node 桥脚本，然后改两个设置即可接管**你正在用的** ego lite（同一个窗口、同一个 Profile、登录态直接可用）。
+
+```yaml
+# cordis.patch.yml
+- id: ego-browser
+  name: "dsh-ego-browser"
+  config:
+    egoBin: 'C:\Users\you\.dsh\ego-bridge.mjs'   # 你的桥
+    residentExecutor: false                      # 接管模式没有 --serve
+```
+
+桥最少要做三件事：把 `nodejs` 子命令翻译成 `ego-browser.exe nodejs --sdk-path <包内 runtime/ego-browser/dist/out/index.js>`；把带 `@@DSH_RESULT@@` 的行从 **stderr 镜像到 stdout**（官方 CLI 的 `console.log` 走 stderr，且成功也可能以非 0 退出，所以以哨兵为准）；对 `--stop` / `--open` 直接 no-op（**绝不能关掉用户的应用**）。完整实现见 [#132](https://github.com/omdsh-dev/dsh-ego-browser/issues/132) 里的示例。
+
+插件侧从 0.17.1 起会自动识别这种外部运行时（`egoBin` 不是内置 `ego-browser.mjs`），并修掉两处只对内置运行时成立的假设：
+
+- **只读探测**：`ego_tabs({action:"list"})` 不再读 `browser.json`（外部运行时没有这个文件），改为向桥发一条 `taskSpaces.list()` 探活（2s 缓存）。
+- **空间 pin**：官方 SDK 的 `browser.listTabs()` 是任务空间级的，`list` 在外部运行时下会 pin 当前会话的空间，否则报 `Task space not selected`。内置运行时仍是只读不建空间（#134）。
+
+实测（ego lite 0.6.5.30，37 个工具逐个跑）：**33/37 可用**，单次 250–450ms。已知限制：
+
+- `ego_screenshot` 要求 ego lite 窗口**可见**：被其他窗口遮住时 SDK 的 `Page.captureScreenshot` 会挂到 15s 超时；切到前台后 0.4s 成功。后台长跑请用 `ego_snapshot` / `ego_read_element` 代替视觉证据。
+- `ego_wait_for_response` 观察不到应用的网络流量（页面确实发过请求也等到 10s 超时），改用 `ego_wait_for_selector` / `ego_verify`。
+- `ego_cdp` 只覆盖应用总线接通的域：`Page.*` / `DOM.*` / `Network.*` 可用，`Browser.*` / `Target.*` 报 `… wasn't found`。
+- 观察窗没有画面（采集链路盯的是内置浏览器），接管时画面在 ego lite 应用里看；`ego_auth_flush` 返回 `no live browser`（Cookie 由应用自己管）。
+
 **`egoBin` 是被 `node` 执行的脚本，不是浏览器可执行文件。** 设置页「运行时脚本（egoBin）」留空即使用内置运行时；填入 `.exe` / `.cmd` / `.bat` 会被拒绝并提示原因。若要接官方 ego lite，需要写一个 Node 桥脚本（实现 `nodejs` 子命令、`@@DSH_RESULT@@` 哨兵、以及插件期望的 `browser` / `ego` 方法），例如：
 
 ```yaml
@@ -276,7 +303,7 @@ Chrome came up on port 6668 but exposed no WebSocket URL within 20000ms
 **方式 B：命令行（npm，推荐）**：
 
 ```sh
-dsh plugin --profile <profile> add dsh-ego-browser@0.17.0
+dsh plugin --profile <profile> add dsh-ego-browser@0.17.1
 dsh plugin --profile <profile> list                 # 应看到 dsh-ego-browser
 # 升级
 dsh plugin --profile <profile> add dsh-ego-browser@latest
@@ -286,7 +313,7 @@ dsh plugin --profile <profile> add dsh-ego-browser@latest
 
 ```sh
 dsh plugin --profile <profile> add https://github.com/omdsh-dev/dsh-ego-browser.git
-dsh plugin --profile <profile> add ./dsh-ego-browser-0.17.0.tgz
+dsh plugin --profile <profile> add ./dsh-ego-browser-0.17.1.tgz
 ```
 
 > **从旧版本升级（DSH Desktop 2.0.5+）**：本插件包名是 **`dsh-ego-browser`**（非 `@dsh-external/ego-browser`）。DSH Desktop 2.0.5 起增加了「profile 依赖名 == 包实际 name」的一致性校验，若 profile 仍用旧名 `@dsh-external/ego-browser` 引用，启动会挂进恢复模式（`profile package identity is invalid for @dsh-external/ego-browser`）。升级到 2.0.5 后请把 profile 的 `package.json` 依赖键 **和** `dsh.profile.bundles` 条目**两处**都改为 `dsh-ego-browser`：
@@ -319,7 +346,7 @@ dsh plugin --profile <profile> add ./dsh-ego-browser-0.17.0.tgz
 
 ```sh
 pkg install chromium            # Termux x11 仓库；约 159 MB deb / 644 MB 安装后
-dsh plugin --profile <profile> add dsh-ego-browser@0.17.0
+dsh plugin --profile <profile> add dsh-ego-browser@0.17.1
 ```
 
 - `chromium-browser` 已在 `COMMON_CHROME_BINS` 中，`ego_doctor` 会自动探测 `/data/data/com.termux/files/usr/bin/chromium-browser`，**无需**设置 `chromePath`

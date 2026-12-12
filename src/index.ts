@@ -39,7 +39,7 @@ import { chmodSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { importLoginCookies } from './login-import.ts'
 import { importLoginCookiesFromExtension } from './login-extension.ts'
@@ -1651,6 +1651,10 @@ export const rawScriptPrelude = (
  * tab — just to read the tab table, so list emits no pin at all and reads
  * `browser.listTabs()` / `taskSpaces.list()` directly.
  *
+ * `pinSpace` re-adds that pin for `list` when the runtime needs it: the official
+ * ego lite SDK scopes `browser.listTabs()` to a task space and throws
+ * `Task space not selected` without one (#132).
+ *
  * #87: the official ego-lite runtime does not implement every helper the
  * bundled runtime provides. A missing capability reports
  * `runtime capability missing: …` instead of a raw ReferenceError.
@@ -1660,10 +1664,13 @@ export const tabsScript = (opts: {
   targetId?: string
   url?: string
   space: string | number
+  /** Pin the space even for a read-only `list` (external runtimes need it). */
+  pinSpace?: boolean
 }): string => {
   // list must stay side-effect free even when the runtime would happily
-  // create the space (and its blank anchor tab) for it.
-  const space = opts.action === 'list' ? '' : useSpace(opts.space)
+  // create the space (and its blank anchor tab) for it — unless the caller
+  // says this runtime cannot list tabs without a selected space.
+  const space = opts.action === 'list' && opts.pinSpace !== true ? '' : useSpace(opts.space)
   const action = opts.action
   const targetId = opts.targetId ?? ''
   const url = opts.url ?? ''
@@ -2284,6 +2291,88 @@ export function setTabsListBrowserProbeForTests(
 /** @internal exported for tests */
 export function resetTabsListBrowserProbeForTests(): void {
   tabsListBrowserProbe = readBrowserStateWithFallback
+}
+
+/**
+ * True when `egoBin` is not the vendored runtime.
+ *
+ * The official ego lite CLI is a native `.exe`, and `egoBin` is executed as
+ * `node <script>`, so reaching it requires a user-supplied Node bridge (#132).
+ * Any such external runtime differs in the two ways this file has to know
+ * about: there is no `browser.json` to probe, and the tab facade is scoped to a
+ * task space.
+ */
+export const isExternalRuntime = (
+  cfg: { egoBin: string },
+  bundled = DEFAULT_EGO_BIN,
+): boolean => {
+  const configured = typeof cfg.egoBin === 'string' ? cfg.egoBin.trim() : ''
+  if (configured === '') return false
+  return resolve(configured) !== resolve(bundled)
+}
+
+/** How long an external-runtime reachability answer is reused (one spawn each). */
+const EXTERNAL_PROBE_TTL_MS = 2000
+let externalProbeCache: { at: number; running: boolean } | null = null
+
+/** @internal exported for tests */
+export function resetExternalProbeForTests(): void {
+  externalProbeCache = null
+}
+
+/**
+ * One-line probe for an external runtime: ask it whether it answers.
+ *
+ * `taskSpaces.list()` is the cheapest call that needs no selected task space, so
+ * a read-only reachability check never mutates the user's browser.
+ */
+export const EXTERNAL_PROBE_SCRIPT =
+  `try { const __spaces = await taskSpaces.list(); ` +
+  `console.log('${SENTINEL}' + JSON.stringify({ ok: true, spaces: (__spaces || []).length })) } ` +
+  `catch (e) { console.log('${SENTINEL}' + JSON.stringify({ ok: false, error: String((e && e.message) || e) })) }\n`
+
+/** Ask an external runtime (e.g. an ego lite bridge) whether it is reachable. */
+async function probeExternalRuntime(
+  ctx: EgoContext,
+  cfg: { egoBin: string } & Partial<ResolvedConfig>,
+): Promise<boolean> {
+  const cached = externalProbeCache
+  if (cached !== null && Date.now() - cached.at < EXTERNAL_PROBE_TTL_MS) return cached.running
+  let running = false
+  try {
+    const handle = ctx.subprocess.spawn({
+      argv: [process.execPath, cfg.egoBin, 'nodejs'],
+      cwd: process.cwd(),
+      env: resolveEgoEnv(cfg),
+      stdio: {
+        stdin: { data: EXTERNAL_PROBE_SCRIPT },
+        stdout: { maxBytes: 4096 },
+        stderr: { maxBytes: 4096 },
+      },
+      graceMs: 8_000,
+    })
+    const outcome = await handle.done
+    running = outcome.exitCode === 0 && readAll(handle.collected.stdout).includes(SENTINEL)
+  } catch {
+    running = false
+  }
+  externalProbeCache = { at: Date.now(), running }
+  return running
+}
+
+/**
+ * Mode-aware "is there a browser to talk to?".
+ *
+ * The bundled runtime answers from `browser.json`; an external runtime has no
+ * state file at all, so asking it is the only honest answer — otherwise the
+ * #134 read-only guard reports every call as "browser not running".
+ */
+async function probeRuntimeReachable(
+  ctx: EgoContext,
+  cfg: { egoBin: string } & Partial<ResolvedConfig>,
+): Promise<{ running: boolean }> {
+  if (isExternalRuntime(cfg)) return { running: await probeExternalRuntime(ctx, cfg) }
+  return tabsListBrowserProbe()
 }
 
 interface EgoToolOptions {
@@ -3710,6 +3799,11 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
           targetId: str(args.targetId, ''),
           url: str(args.url, ''),
           space: str(args.space, cfg.defaultSpace),
+          // #132: the official ego lite SDK scopes `browser.listTabs()` to a
+          // task space and throws `Task space not selected` without one, so an
+          // external runtime has to pin it. The bundled runtime keeps the
+          // side-effect-free list from #134.
+          pinSpace: isExternalRuntime(cfg),
         }),
       // #134: list is read-only, so a stopped browser must not be booted just
       // to answer it — answer inline instead of spawning the runtime CLI. The
@@ -3720,7 +3814,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
         if (str(args.action, 'list') !== 'list') return undefined
         let state: { running: boolean }
         try {
-          state = await tabsListBrowserProbe()
+          state = await probeRuntimeReachable(ctx, cfg)
         } catch {
           return undefined
         }

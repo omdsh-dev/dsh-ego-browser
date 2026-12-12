@@ -22,6 +22,27 @@ describe('classifyEgoFailure', () => {
     expect(failure.retry).toBe('retry')
   })
 
+  it('classifies a missing external runtime as BROWSER_DOWN (#132)', () => {
+    // A user bridge to the official ego lite CLI reports "not found" when the
+    // CLI or the app is missing; the locator branch must not claim those.
+    const missingCli = classifyEgoFailure(
+      'ego_page_info',
+      'ego-browser exited with code 1\n--- ego-browser stderr (tail) ---\nego lite CLI not found at C:/Program Files/Citro Labs/ego lite/Application/0.6.5.30/ego-browser.exe',
+    )
+    expect(missingCli.code).toBe('BROWSER_DOWN')
+    expect(missingCli.retry).not.toBe('never')
+    expect(missingCli.hint).toContain('ego lite')
+
+    expect(classifyEgoFailure('ego_page_info', 'spawn ego-browser.exe ENOENT').code).toBe('BROWSER_DOWN')
+    expect(classifyEgoFailure('ego_page_info', 'ego lite is not running').code).toBe('BROWSER_DOWN')
+  })
+
+  it('still reads a real missing element as LOCATOR_NOT_FOUND', () => {
+    expect(classifyEgoFailure('ego_click', 'Element not found: .no-such-element').code).toBe('LOCATOR_NOT_FOUND')
+    // A message that mentions a selector but no runtime must not be reclassified.
+    expect(classifyEgoFailure('ego_click', 'locator("#a") not found').code).toBe('LOCATOR_NOT_FOUND')
+  })
+
   it('maps a locator timeout to reobserve with actionSent for an action tool', () => {
     const failure = classifyEgoFailure('ego_click', 'Timeout 3000ms exceeded waiting for locator')
     expect(failure.code).toBe('TIMEOUT')

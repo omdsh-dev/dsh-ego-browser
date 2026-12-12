@@ -2,6 +2,29 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [0.17.1] - 2026-12-12 — 外部运行时（官方 ego lite 桥）兼容修复
+
+0.16.0 起就可以用「`egoBin` 指向一个 Node 桥 + `residentExecutor: false`」接管官方 ego lite（#132 的配方），不需要新功能。但 0.17.0 为了修 #134 引入的两处假设只对内置运行时成立，把这条配方弄坏了；本版只修这两处，不引入新设置。
+
+### 修复
+- **`ego_tabs({action:"list"})` 在外接运行时下不再谎报「浏览器未运行」**：0.17.0 的只读探测读 `browser.json`，而外部运行时（桥接的官方 ego lite）根本没有这个文件，于是 `list` 直接返回 `running:false, tabs:[], spaces:[]` 且一次都没问过桥。现在只要 `egoBin` 不是内置 `ego-browser.mjs`，探测就改为向运行时发一条 `taskSpaces.list()` 探活（2s 缓存，避免渲染循环里每次调用都 spawn）。
+- **`ego_tabs({action:"list"})` 在外接运行时下会 pin 任务空间**：官方 SDK 的 `browser.listTabs()` 是空间级的，不选空间直接抛 `Task space not selected`——而 0.17.0 恰好去掉了 `list` 的空间 pin（那正是内置运行时里"只读也建空间/弹空窗口"的根源）。现在按运行时区分：内置仍只读不建空间，外部运行时 pin 当前会话的空间。
+- **运行时缺失的报错不再被当成「找不到元素」**：桥接 ego lite 时若 CLI 路径不对或应用没开，报错里含 "not found"，0.17.0 会把它归类成 `LOCATOR_NOT_FOUND` 并提示「重新 ego_snapshot 取 ref」。现在提到 ego lite / `ego-browser.exe` 且伴随 not found / not running / not set / ENOENT 的失败归 `BROWSER_DOWN`（`retry: retry`），提示指向 CLI 路径与应用状态；真正的元素缺失仍是 `LOCATOR_NOT_FOUND`。
+
+### 测试
+- 全量 **880 passed / 8 skipped**；两份 `tsc --noEmit` exit 0。
+- 新增 `tests/external-runtime.test.ts`（10 例：`isExternalRuntime` 的路径归一化、`list` 的 pin 开关、探活走桥而非 `browser.json`、探活成功后才列 tab、缓存命中、内置路径不受影响）；`tests/errors.test.ts` +2 例（ego lite 缺失 → `BROWSER_DOWN`；真正的元素缺失仍 `LOCATOR_NOT_FOUND`）。
+- **真机验证**（ego lite 0.6.5.30 正在运行，用一份用户态桥脚本、不依赖任何随包产物）：37 个工具逐个跑，**33/37 返回 ok**，单次 250–450ms；`ego_tabs` 从 0.17.0 的 `running:false` 恢复为真实列表。
+
+### 已知限制（外部运行时，实测 ego lite 0.6.5.30）
+- `ego_screenshot` 要求 ego lite 窗口可见：被遮住时 SDK 的 `Page.captureScreenshot` 挂到 15s 超时；切到前台后 0.4s 成功并产出正常 PNG。
+- `ego_wait_for_response` 观察不到应用流量，页面确实发过请求也一直等到 10s 超时（改用 `ego_wait_for_selector` / `ego_verify`）。
+- `ego_cdp` 只覆盖应用总线接通的域：`Page.*` / `DOM.*` / `Network.*` 可用，`Browser.*` / `Target.*` 报 `… wasn't found`。
+- 观察窗无画面（采集链路盯的是内置浏览器）；`ego_auth_flush` 返回 `no live browser`（Cookie 由应用自己管）。
+
+### 致谢
+接管方案的可行性、桥接思路与四个缺口的清点来自 #132 @Unicuex。
+
 ## [0.17.0] - 2026-12-12 — 图标元信息回归、只读 list 不再拉起浏览器、设置页入口、0.3 兼容声明
 
 ### 修复

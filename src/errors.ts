@@ -83,7 +83,7 @@ const HINTS: Record<EgoFailureCode, string> = {
   STALE_REF:
     '快照代次已过期：先 ego_snapshot 取新快照，再用新的 ref/loc 操作；不要复用旧 ref。',
   BROWSER_DOWN:
-    '浏览器不可用：跑 ego_doctor 体检；等待冷启动或重启后再试。',
+    '浏览器不可用：跑 ego_doctor 体检；等待冷启动或重启后再试。外部运行时（如接官方 ego lite 的桥）先确认 CLI 路径正确且 ego lite 正在运行。',
   NO_PAYLOAD:
     '脚本没有产生结果：先用 ego_page_info 确认页面状态，再重试。',
   INVALID_ARGS:
@@ -145,6 +145,16 @@ export function classifyEgoFailure(tool: string, error: string): EgoFailure {
     code = 'SCRIPT_ERROR'
   } else if (/captcha|human verification|turnstile|recaptcha|hcaptcha/i.test(message)) {
     code = 'CAPTCHA'
+  } else if (
+    // #132: an external runtime (a user bridge to the official ego lite CLI)
+    // fails at startup when the CLI is missing or the app is closed. Those
+    // messages say "not found" / "not running", so without this branch they are
+    // read as a missing element and the hint sends the model hunting for a
+    // selector that was never the problem.
+    /ego[ -]?lite|ego-browser\.exe/i.test(message) &&
+    /not found|not running|not set|not reachable|unreachable|no such file|ENOENT/i.test(message)
+  ) {
+    code = 'BROWSER_DOWN'
   } else if (/native dialog|javascript dialog|dialog (is|was) (open|blocking)|blocked by a dialog/i.test(message)) {
     code = 'DIALOG_BLOCKING'
   } else if (/timed? ?out|timeout|deadline exceeded/i.test(message)) {

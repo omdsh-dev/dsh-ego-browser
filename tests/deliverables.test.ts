@@ -64,6 +64,71 @@ describe('deliverToSession', () => {
     })
     expect(deliverToSession(ctxWithTurn(3), execWith(append), [{ path: '/tmp/a' }])).toBe(false)
   })
+
+  // dsh 0.3 deprecates `sessionProjections.stateOf` (a warning per key, and it
+  // still throws for a stopped unit), so the agents service owns the read.
+  describe('turn read path', () => {
+    const ctxWithAgents = (turn: number | undefined) => {
+      const stateOf = vi.fn()
+      const turnBoundaryOf = vi.fn(() => (turn === undefined ? undefined : { lastTurn: turn }))
+      const ctx = {
+        get: (name: string) => {
+          if (name === 'agents') return { turnBoundaryOf }
+          if (name === 'sessionProjections') return { stateOf }
+          return undefined
+        },
+      } as never
+      return { ctx, stateOf, turnBoundaryOf }
+    }
+
+    it('prefers agents.turnBoundaryOf and never touches the deprecated registry', () => {
+      const { ctx, stateOf, turnBoundaryOf } = ctxWithAgents(11)
+      const append = vi.fn()
+      expect(deliverToSession(ctx, execWith(append), [{ path: '/tmp/a' }])).toBe(true)
+      expect(turnBoundaryOf).toHaveBeenCalledTimes(1)
+      expect(stateOf).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledWith('deliverables/presented', {
+        turn: 11,
+        callId: 'call-42',
+        files: [{ path: '/tmp/a' }],
+      })
+    })
+
+    it('falls back to the projection registry on a host without the agents service', () => {
+      const stateOf = vi.fn(() => ({ lastTurn: 5 }))
+      const ctx = {
+        get: (name: string) =>
+          name === 'sessionProjections' ? { stateOf } : undefined,
+      } as never
+      const append = vi.fn()
+      expect(deliverToSession(ctx, execWith(append), [{ path: '/tmp/b' }])).toBe(true)
+      expect(stateOf).toHaveBeenCalledWith(expect.anything(), 'turnBoundary')
+      expect(append).toHaveBeenCalledWith(
+        'deliverables/presented',
+        expect.objectContaining({ turn: 5 }),
+      )
+    })
+
+    it('falls back when the agents service has no turnBoundaryOf', () => {
+      const stateOf = vi.fn(() => ({ lastTurn: 9 }))
+      const ctx = {
+        get: (name: string) => {
+          if (name === 'agents') return {}
+          if (name === 'sessionProjections') return { stateOf }
+          return undefined
+        },
+      } as never
+      expect(deliverToSession(ctx, execWith(vi.fn()), [{ path: '/tmp/c' }])).toBe(true)
+      expect(stateOf).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports no turn when the agents read yields none', () => {
+      const { ctx } = ctxWithAgents(undefined)
+      const append = vi.fn()
+      expect(deliverToSession(ctx, execWith(append), [{ path: '/tmp/d' }])).toBe(false)
+      expect(append).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('deliverable wiring', () => {

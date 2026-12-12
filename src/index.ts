@@ -97,9 +97,9 @@ const DEFAULT_GRACE_MS = 15_000
 const TOOL_TIMEOUT_MS = 120_000
 /** Three-line onboarding shown by ego_status; the full text lives in ego_help. */
 const STATUS_RULES_SUMMARY = [
-  '先观察再动作：ego_snapshot（ref 只对本次快照有效）/ ego_tabs list。',
+  '直接调用即可：已知 selector 可直接 click / fill，需要找结构时才用 ego_snapshot（ref 只对本次快照有效）；不确定标签页时才用 ego_tabs list。',
   '每次只做一个会改变页面的动作，之后用 ego_verify 断言预期，或 ego_page_info / ego_read_element 确认效果。',
-  '超时或找不到目标时重新快照，不要原样重试；失败按返回的 retry / hint 处理。',
+  'ego_navigate 超时多为“等待被截断”，页面通常已加载：改用 wait:false 或先 ego_page_info 确认，不要原样重试；找不到目标时重新快照再定位。',
 ].join('\n')
 /**
  * Last full snapshot text per session/space/scope, used to serve
@@ -1493,10 +1493,23 @@ export function deliverToSession(
   const session = (exec?.agent as { session?: { append?: unknown } } | undefined)?.session
   if (session === undefined || typeof session.append !== 'function') return false
   try {
-    const projections = ctx.get?.('sessionProjections') as
-      | { stateOf?: (target: unknown, key: string) => { lastTurn?: unknown } | undefined }
+    // dsh 0.3 deprecates `sessionProjections.stateOf` (one warning per key) and
+    // it still throws for a stopped unit. `agents.turnBoundaryOf` reads the same
+    // host-only projection through the domain service that owns it — no warning,
+    // no throw — and has existed since 0.2.x, so it is the preferred read with
+    // the raw registry kept only as the fallback for older hosts.
+    const agents = ctx.get?.('agents') as
+      | { turnBoundaryOf?: (target: unknown) => { lastTurn?: unknown } | undefined }
       | undefined
-    const turn = projections?.stateOf?.(session, 'turnBoundary')?.lastTurn
+    let turn: unknown
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      turn = agents.turnBoundaryOf(session)?.lastTurn
+    } else {
+      const projections = ctx.get?.('sessionProjections') as
+        | { stateOf?: (target: unknown, key: string) => { lastTurn?: unknown } | undefined }
+        | undefined
+      turn = projections?.stateOf?.(session, 'turnBoundary')?.lastTurn
+    }
     if (typeof turn !== 'number') return false
     ;(session.append as (target: string, payload: unknown) => void)('deliverables/presented', {
       turn,

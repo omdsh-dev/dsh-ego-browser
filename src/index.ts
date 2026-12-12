@@ -1645,8 +1645,11 @@ export const rawScriptPrelude = (
  * `const`, so all four actions died with `SyntaxError: Identifier 'task' has
  * already been declared` before anything reached the browser.
  *
- * Contract: the space pin is declared EXACTLY once, ahead of the capability
- * guard, and the branches never re-declare it.
+ * Contract: for switch / open / close the space pin is declared EXACTLY once,
+ * ahead of the capability guard, and the branches never re-declare it. `list`
+ * is read-only (#134): pinning the space would create it — and its about:blank
+ * tab — just to read the tab table, so list emits no pin at all and reads
+ * `browser.listTabs()` / `taskSpaces.list()` directly.
  *
  * #87: the official ego-lite runtime does not implement every helper the
  * bundled runtime provides. A missing capability reports
@@ -1658,7 +1661,9 @@ export const tabsScript = (opts: {
   url?: string
   space: string | number
 }): string => {
-  const space = useSpace(opts.space)
+  // list must stay side-effect free even when the runtime would happily
+  // create the space (and its blank anchor tab) for it.
+  const space = opts.action === 'list' ? '' : useSpace(opts.space)
   const action = opts.action
   const targetId = opts.targetId ?? ''
   const url = opts.url ?? ''
@@ -2260,11 +2265,39 @@ function callingSessionId(exec: ToolExec | undefined): string | undefined {
   return typeof id === 'string' && id !== '' ? id : undefined
 }
 
+/**
+ * Read-only browser probe consulted by `ego_tabs` action="list" BEFORE any
+ * script is built or spawned, so a list never boots a browser (#134).
+ * Swappable for tests the way `pendingTargetPin` is; production uses the
+ * browser.json + DevToolsActivePort fallback read.
+ */
+let tabsListBrowserProbe: () => Promise<{ running: boolean; headless?: boolean }> =
+  readBrowserStateWithFallback
+
+/** @internal exported for tests */
+export function setTabsListBrowserProbeForTests(
+  probe: () => Promise<{ running: boolean; headless?: boolean }>,
+): void {
+  tabsListBrowserProbe = probe
+}
+
+/** @internal exported for tests */
+export function resetTabsListBrowserProbeForTests(): void {
+  tabsListBrowserProbe = readBrowserStateWithFallback
+}
+
 interface EgoToolOptions {
   name: string
   description: string
   parameters: Record<string, unknown>
   buildScript: (args: Record<string, unknown>) => string
+  /**
+   * Optional gate run before any script is built or spawned. When it returns a
+   * value, that value becomes the tool result verbatim — no buildScript, no
+   * subprocess, no afterExecute (#134: `ego_tabs` list on a stopped browser).
+   * Returning undefined continues down the normal execution path.
+   */
+  precheck?: (args: Record<string, unknown>) => unknown | Promise<unknown>
   afterExecute?: (args: Record<string, unknown>, value: unknown) => void
   /**
    * Post-process the canonical tool value before it is rendered. Used by
@@ -2327,6 +2360,23 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
           // calls betterSidebar.openTab(). Idempotent: the client's transition
           // guard means only the first call per session opens the Tab.
           markEgoToolCall(sessionId)
+          // #134: a precheck may answer the call without touching the browser
+          // at all. It sits above BOTH execution transports — the one-shot
+          // spawn and the resident executor proxy — so neither can be reached
+          // by a call the precheck already answered.
+          if (typeof opts.precheck === 'function') {
+            const prechecked = await opts.precheck(args)
+            if (prechecked !== undefined) {
+              recordTrajectory(cfg.trajectory, cfg.recordText, sessionId, {
+                tool: opts.name,
+                args,
+                value: prechecked,
+                durationMs: Date.now() - startedAt,
+                space: str(args.space, cfg.defaultSpace),
+              })
+              return prechecked
+            }
+          }
           const requestedSnapshotId = typeof args.snapshotId === 'string' ? args.snapshotId.trim() : ''
           if (requestedSnapshotId !== '' && SNAPSHOT_GUARDED_ACTIONS.has(opts.name)) {
             const guardKey = `${sessionId ?? '-'}:${str(args.space, cfg.defaultSpace)}:${str(args.scope, 'full_page')}`
@@ -3638,7 +3688,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
     t({
       name: 'ego_tabs',
       description:
-        'List, switch, open, or close agent-browser tabs. Use it to keep tab hygiene: list the open pages, switch to one, open a new tab for a URL, or close scratch tabs. list also reports task spaces with their ownership (agent/user) and recent tab titles — never close or take over a user-owned space. Tab ids are stable target ids (also returned by ego_space_open / ego_navigate). After an action that may open a popup/new tab, run action="list" before deciding; never act on a targetId from memory.',
+        'List, switch, open, or close agent-browser tabs. Use it to keep tab hygiene: list the open pages, switch to one, open a new tab for a URL, or close scratch tabs. list also reports task spaces with their ownership (agent/user) and recent tab titles — never close or take over a user-owned space. Tab ids are stable target ids (also returned by ego_space_open / ego_navigate). After an action that may open a popup/new tab, run action="list" before deciding; never act on a targetId from memory. action="list" is read-only: it never creates a task space or tab, and when the agent browser is not running it answers { ok: true, running:false, tabs: [], spaces: [] } without starting a browser window (switch/open/close may still start the browser).',
       parameters: {
         action: {
           type: 'string',
@@ -3661,6 +3711,22 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
           url: str(args.url, ''),
           space: str(args.space, cfg.defaultSpace),
         }),
+      // #134: list is read-only, so a stopped browser must not be booted just
+      // to answer it — answer inline instead of spawning the runtime CLI. The
+      // probe is the same browser.json + DevToolsActivePort read the panel
+      // uses; on a probe failure fall through to the normal path rather than
+      // invent a "not running".
+      precheck: async (args) => {
+        if (str(args.action, 'list') !== 'list') return undefined
+        let state: { running: boolean }
+        try {
+          state = await tabsListBrowserProbe()
+        } catch {
+          return undefined
+        }
+        if (state.running) return undefined
+        return { ok: true, running: false, tabs: [], spaces: [] }
+      },
       // Tab switches must move the per-space cursor too, otherwise the next
       // page tool would re-pin the tab this call just left.
       afterExecute: (args, value) => {

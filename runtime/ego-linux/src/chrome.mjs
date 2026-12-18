@@ -84,7 +84,11 @@ const LAUNCH_FLAGS = [
   // Without this the desktop's HiDPI scaling (1.5x here) shrinks the CSS
   // viewport — a 1280px window lays out as 853px — so page content the agent
   // expects on screen falls below the fold.
-  "--force-device-scale-factor=1",
+  // NOT on macOS: Chrome's window geometry is already in points there, so the
+  // CSS viewport stays 1280px without the flag. Forcing DPR=1 on a Retina
+  // display rasterizes the whole Chrome UI at half resolution, making it blurry;
+  // let macOS use its native backing scale instead.
+  ...(process.platform === "darwin" ? [] : ["--force-device-scale-factor=1"]),
   // "Chrome didn't shut down correctly — Restore pages?". Two things keep it
   // away, covering different halves: the graceful Browser.close in stopBrowser()
   // stops the profile *earning* the mark, and clearStaleCrashMark() clears a
@@ -1451,6 +1455,7 @@ export function stopMessage(stopped, stillRunning) {
 
 /** Internal seams for unit tests (not part of the runtime API). */
 export const __test = {
+  LAUNCH_FLAGS,
   displayUsable,
   pickFreeDisplayNumber,
   installPathCandidates,

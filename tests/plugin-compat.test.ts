@@ -36,7 +36,7 @@ const pkg = JSON.parse(
 /** The oldest host the plugin still claims to support. */
 const MINIMUM_HOST = '0.1.2-rc.1'
 /** Hosts the current release was actually exercised against. */
-const VERIFIED_HOSTS = ['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-alpha.1']
+const VERIFIED_HOSTS = ['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-alpha.1', '0.3.0-rc.4', '0.4.0-alpha.1']
 
 /**
  * The only shape `engines.dsh` is expected to have: one inclusive lower bound.

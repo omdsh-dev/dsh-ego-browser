@@ -59,10 +59,13 @@ export type ToolExecute = (args: Record<string, unknown>, exec: ToolExec) => Pro
 
 export interface ToolRegistrar {
   /**
-   * DSH 0.3+/0.4: register a tool in the calling scope and return its disposer.
-   * The 0.2.x step-time `when` option is ignored by newer hosts and is no
-   * longer passed: `toolProfile=auto` registers its long tail in the calling
-   * agent's scope instead (#144/#148).
+   * Register a tool in the calling scope and return its disposer.
+   *
+   * DSH 0.2.x accepted an optional `when` step-time activation predicate.
+   * DSH 0.3.x and 0.4.0-alpha.1 declare `register(tool: ToolDefinition): () => void`
+   * (one parameter) and silently ignore a second argument (#144), so callers
+   * must not rely on it. `toolProfile=auto` registers its long tail in the
+   * calling agent's scope on first use instead (#144/#148).
    */
   register(tool: unknown): unknown
 }

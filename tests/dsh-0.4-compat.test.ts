@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolsService, defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { createScope } from '@deepseek-ai/dsh-scope'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { isRemoteJsonValue, remoteMethods } from '@deepseek-ai/dsh-typert-protocol'
 import z from '@deepseek-ai/schemastery'
@@ -180,5 +181,52 @@ describe('DSH 0.4.0-alpha.1 Remote and volatile settings contracts', () => {
   it('keeps EgoContext ToolRegistrar structural compatibility with 1-arg register', () => {
     const ctx = { tools: { register: (tool: unknown) => tool } } as unknown as EgoContext
     expect(typeof ctx.tools.register).toBe('function')
+  })
+})
+
+describe('auto toolProfile on the real 0.4 registry (#144/#148)', () => {
+  it('registers the 8-tool core globally and arms the 30-tool tail in the calling agent scope only', async () => {
+    const ctx = makeHost()
+    const fiber = ctx.plugin(apply as unknown as (ctx: Context, config: Record<string, unknown>) => void, { toolProfile: 'auto' })
+    await fiber
+
+    type ScopedAgent = { session: { id: string }; ctx?: Context }
+    const namesFor = (scope?: object) => ctx.tools.getAll(scope)
+      .filter((tool) => tool.name.startsWith('ego_'))
+      .map((tool) => tool.name)
+      .sort()
+    expect(namesFor()).toHaveLength(8)
+
+    const agentA: ScopedAgent = { session: { id: 'session-a' } }
+    const agentB: ScopedAgent = { session: { id: 'session-b' } }
+    const scopeA = createScope(ctx, agentA)
+    const scopeB = createScope(ctx, agentB)
+    agentA.ctx = scopeA.ctx
+    agentB.ctx = scopeB.ctx
+    expect(namesFor(agentA)).toHaveLength(8)
+    expect(namesFor(agentB)).toHaveLength(8)
+
+    const exec = (agent: ScopedAgent) => ({
+      callId: 'call-1', name: 'ego_help', arguments: { topic: 'list' },
+      signal: new AbortController().signal, agent,
+    }) as never
+    await ctx.tools.get('ego_help', agentA)!.execute({ topic: 'list' }, exec(agentA))
+
+    // Only the calling agent's own scope gained the long tail.
+    expect(namesFor(agentA)).toHaveLength(38)
+    expect(namesFor(agentB)).toEqual(namesFor())
+    expect(namesFor(agentB)).toHaveLength(8)
+    // Nothing was re-registered in the root layer.
+    expect(namesFor()).toHaveLength(8)
+
+    await ctx.tools.get('ego_help', agentB)!.execute({ topic: 'list' }, exec(agentB))
+    expect(namesFor(agentB)).toHaveLength(38)
+
+    // Disposing the agent scope unwinds the agent's tail with it.
+    await scopeA.dispose()
+    expect(namesFor(agentB)).toHaveLength(38)
+    await scopeB.dispose()
+    await fiber.dispose()
+    expect(namesFor()).toHaveLength(0)
   })
 })

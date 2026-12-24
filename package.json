@@ -88,6 +88,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "~4.2.2-alpha.3",
+    "@deepseek-ai/dsh-scope": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-settings": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-tools": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-typert-protocol": "0.4.0-alpha.1",

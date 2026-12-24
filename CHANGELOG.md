@@ -18,6 +18,7 @@
 - 全量 **955 passed / 8 skipped**（96 个测试文件），`pnpm typecheck` 通过，`pnpm build` 通过（0.4.0-alpha.1 类型）。
 - 重写 `tests/tool-profile-auto.test.ts`：旧 mock 自己实现了宿主并不支持的 `when` 过滤；新测试断言挂载时只有 8 个全局注册、A 会话首次调用后仅 A 的 scope 补齐 38 个、B 仍 8、挂载时浏览器在运行也不预激活、无 agent scope 宿主回退、dispose 全部回收。
 - `tests/dsh-0.4-compat.test.ts` 11 例（真实 0.4 类）；`tests/dsbot-ui.test.ts` 8 例（新增 3 例：fit 尺寸/容差 helper + 铺满开关契约）；`tests/chrome-launch-flags.test.ts` 3 例（darwin 不强制 DPR，linux/win32 仍强制）。
+- `tests/login-extension.test.ts` 改用 OS 分配的空闲 loopback 端口，不再依赖固定端口 53920——Windows 的动态排除端口区间（本次为 53875–53974）会让它 `listen EACCES`。
 
 ## [0.17.3] - 2026-12-15 — 修复：登录 Cookie 真正落盘 + 快照 ref 跨快照保留（#139 / #141）
 

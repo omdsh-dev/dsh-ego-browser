@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -13,8 +14,22 @@ import {
   LOGIN_EXTENSION_PORT,
 } from '../src/login-extension.ts'
 
+async function freePort(): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      server.close(() => resolve(port))
+    })
+  })
+}
+
 const bridgePort = (): number => Number(process.env.EGO_LOGIN_EXTENSION_PORT) || LOGIN_EXTENSION_PORT
-process.env.EGO_LOGIN_EXTENSION_PORT = '53920'
+// Fixed ports can fall inside the Windows dynamic port exclusion range
+// (EACCES on listen); let the OS pick a free loopback port for every run.
+process.env.EGO_LOGIN_EXTENSION_PORT = String(await freePort())
 
 const cookie = {
   name: 'sid',
@@ -54,7 +69,7 @@ describe('login extension bridge (#69 A)', () => {
 
   it('rejects a wrong token and resolves filtered cookies for the right one', async () => {
     const state = await mkdtemp(join(tmpdir(), 'ego-ext-recv-'))
-    const port = 53821
+    const port = await freePort()
     try {
       const token = await getOrCreateLoginExtensionToken(state)
       const pending = receiveExtensionCookies({ token, domains: ['example.com'], port, timeoutMs: 8000 })

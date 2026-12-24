@@ -62,7 +62,7 @@ import { ResidentProcess, ResidentNotRunningError, type ResidentFrame } from './
 import { getSharedFfmpegInstallationManager } from './ffmpeg-installation.ts'
 import { SENTINEL, j, str, num, bool, readAll, SAFE_FN, parseJsonArg, asStringArray } from './util.ts'
 import { redactDshToken, resolveDshWebLoginUrl } from './dsh-web.ts'
-import type { AttachmentStoreLike, EgoContext, ImageAttachmentRefLike, RawConfig, ResolvedConfig, SubprocessService, ToolExec, WebServerLike } from './types.ts'
+import type { AttachmentStoreLike, EgoContext, ImageAttachmentRefLike, RawConfig, ResolvedConfig, SubprocessService, ToolExec, ToolRegistrar, WebServerLike } from './types.ts'
 
 export const name = 'ego-browser'
 // Platform-aware host services: the web shell exposes `webServer`, other Web
@@ -2732,28 +2732,55 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
       throw error
     }
   }
-  // #119 `toolProfile=auto`: the long tail (29 tools) registers with a `when`
-  // predicate the host re-evaluates before every model step (DSH 0.2.x
-  // `tools.register(definition, { when })`), so the injected surface stays the
-  // 8-tool core until this mount has touched the browser. The flag flips once
-  // — first ego_* call (set in the reg wrapper below), or an agent browser
-  // already running at mount (best-effort async state read) — and never back:
-  // re-arming on every idle turn would thrash the prompt cache. State lives in
-  // this mount's closure, not a module global shared across sessions.
-  let autoToolsActivated = false
-  if (cfg.toolProfile === 'auto') {
-    void readBrowserStateWithFallback()
-      .then((state) => { if (state.running) autoToolsActivated = true })
-      .catch(() => { /* the state read is best-effort; the first call also activates */ })
+  // #119/#144/#148 `toolProfile=auto`: DSH 0.3+ only accepts the definition in
+  // `ctx.tools.register(tool)` — the 0.2.x step-time `when` option is silently
+  // ignored, which used to make auto register the full 38-tool surface. Make
+  // the deferred registration explicit: the 8-tool core registers globally at
+  // mount, and the other 29 register into the CALLING agent's own scope on
+  // this session's first ego_* call. Per-session by construction: a leftover
+  // browser process from another session must not activate the tail (#148),
+  // and nothing is armed at mount. Hosts without agent-scoped tool
+  // registration fall back to one global deferred registration on first use.
+  const autoDeferred: ToolHandle[] = []
+  const autoArmedAgents = new WeakSet<object>()
+  let autoGlobalFallbackArmed = false
+  const armAutoTail = (exec: ToolExec | undefined): void => {
+    if (cfg.toolProfile !== 'auto' || autoDeferred.length === 0) return
+    const agent = (exec as { agent?: unknown } | undefined)?.agent
+    const agentCtx =
+      agent !== null && typeof agent === 'object'
+        ? (agent as { ctx?: { tools?: ToolRegistrar; effect?: (fn: () => unknown) => unknown } }).ctx
+        : undefined
+    if (agent !== null && typeof agent === 'object' && typeof agentCtx?.tools?.register === 'function') {
+      if (autoArmedAgents.has(agent)) return
+      autoArmedAgents.add(agent)
+      for (const tool of autoDeferred) {
+        const dispose = agentCtx.tools.register(tool) as unknown as () => void
+        if (typeof dispose === 'function') {
+          // Unwind with the agent's own scope (and therefore with the plugin).
+          if (typeof agentCtx.effect === 'function') agentCtx.effect(() => dispose)
+          else ctx.effect?.(() => dispose)
+        }
+      }
+      return
+    }
+    // No agent-scoped tools (pre-0.3 host, or a host-initiated call): the
+    // pre-0.3 fallback — register the tail into the root scope once.
+    if (autoGlobalFallbackArmed) return
+    autoGlobalFallbackArmed = true
+    for (const tool of autoDeferred) {
+      const dispose = ctx.tools.register(tool) as unknown as () => void
+      ctx.effect?.(() => dispose)
+    }
   }
   const reg = (tool: ToolHandle): void => {
     // `toolProfile` is a registration-time subset. Keep it in this one wrapper
     // so every existing register* function and replay spec remains unchanged;
     // switching profiles takes effect on the next plugin mount.
     if (cfg.toolProfile === 'lite' && !LITE_TOOL_NAMES.has(tool.name)) return
-    // auto: everything outside the 8-tool core is admitted per-step behind a
-    // `when` predicate (activated as above); the core descriptions carry the
-    // activation hint so the model knows the rest exists.
+    // auto: everything outside the 8-tool core is deferred into armAutoTail;
+    // the core descriptions carry the activation hint so the model knows the
+    // rest exists.
     const autoLazy = cfg.toolProfile === 'auto' && !AUTO_CORE_TOOL_NAMES.has(tool.name)
     if (cfg.toolProfile === 'auto' && !autoLazy) {
       tool.description = `${tool.description}${AUTO_ACTIVATION_NOTE}`
@@ -2765,17 +2792,22 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     const execute = tool.execute
     tool.execute = (args, exec) => {
       noteEgoToolUse(callingSessionId(exec as ToolExec | undefined))
-      // First ego_* call activates the auto long tail; the next model step's
-      // tool resolution admits the extras. Idempotent, and a no-op for the
-      // full/lite profiles (the flag is never read there).
-      autoToolsActivated = true
+      // First ego_* call arms the deferred long tail for THIS agent/session
+      // only. Idempotent, and a no-op in the full/lite profiles.
+      armAutoTail(exec as ToolExec | undefined)
       return execute(args, exec)
     }
     if (['ego_cli', 'ego_script', 'ego_help', 'ego_doctor'].includes(tool.name)) {
       const noted = tool.execute
       tool.execute = (args, exec) => observeEgoTool(cfg, tool.name, args as Record<string, unknown>, () => noted(args, exec))
     }
-    const dispose = ctx.tools.register(tool, autoLazy ? { when: () => autoToolsActivated } : undefined) as unknown as () => void
+    if (autoLazy) {
+      // Do not call ctx.tools.register for the long tail: it would be visible
+      // to every agent. armAutoTail() registers it in each caller's scope.
+      autoDeferred.push(tool)
+      return
+    }
+    const dispose = ctx.tools.register(tool) as unknown as () => void
     // Cordis lifecycle: unregister the tool when the plugin unmounts.
     ctx.effect?.(() => dispose)
   }

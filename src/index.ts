@@ -142,13 +142,11 @@ export const LITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'ego_screenshot',
 ])
 /**
- * Always-on core for `toolProfile=auto` (issue #119): the cheapest browsing
- * loop, so a browser-free session pays ~8 tool definitions instead of ~37.
- * The remaining 29 tools register behind a `when` predicate (see apply())
- * that admits them once the session has touched the browser — the first
- * ego_* call, or an agent browser already running at mount — and stays true
- * for the rest of the session so the resolved tool set never thrashes the
- * prompt cache.
+ * Always-on core for `toolProfile=auto` (issues #119/#144/#148): the cheapest
+ * browsing loop, so a browser-free session pays ~8 tool definitions instead
+ * of ~37. The remaining 30 tools are deferred (see autoDeferred in apply())
+ * and registered into the calling agent's own tool scope on that session's
+ * first ego_* call — once per session, never from mount-time browser state.
  */
 export const AUTO_CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'ego_status',
@@ -2736,7 +2734,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
   // `ctx.tools.register(tool)` — the 0.2.x step-time `when` option is silently
   // ignored, which used to make auto register the full 38-tool surface. Make
   // the deferred registration explicit: the 8-tool core registers globally at
-  // mount, and the other 29 register into the CALLING agent's own scope on
+  // mount, and the other 30 register into the CALLING agent's own scope on
   // this session's first ego_* call. Per-session by construction: a leftover
   // browser process from another session must not activate the tail (#148),
   // and nothing is armed at mount. Hosts without agent-scoped tool

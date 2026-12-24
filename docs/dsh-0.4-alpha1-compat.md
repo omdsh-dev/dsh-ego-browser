@@ -214,3 +214,13 @@ manifest 层面的 `@deepseek-ai/dsh-client-ui-settings-plugins` 残留（#146�
 - `auto` 是设置面板里公开可选的档位（`dsh-plugin.json`、`src/config.ts` 文案宣称"空闲省约 71% 工具定义 token"），但在当前主支持目标 0.3.x 和即将到来的 0.4.0-alpha.1 上它**100% 失效等同 `full`**，且现有单测因 mock 造假无法发现。对 0.18.0 这是一个真实用户可感知的功能 bug，不是 alpha 专属边缘问题。
 - 修复面小、完全基于现有稳定 API（`register` + disposer + `ctx.effect`），在 0.2 / 0.3 / 0.4 行为一致，与 PR #143（Retina DPR）和 #146（删失效 peer/inject）互不冲突。
 - 推荐落地顺序：lead 合入本兼容分支与 #143/#146 → 在 0.18.0 内单独提交 #144/#148 延迟注册改造（同步重写 `tests/tool-profile-auto.test.ts`：mock `register` 只记录真实注册表，`admittedNames()` 直接等于 `registry.keys()`，断言挂载只注册 8 个、残留浏览器 `running: true` 也不扩量、首次 `ego_*` 调用后补齐 38 个且只补一次、dispose 后清零）。
+
+---
+
+## 6. Lead 实现记录（0.18.0 最终方案）
+
+第 5 节的「最小」选项之外，0.18.0 实际采用了**字面意义的分会话隔离**：`apply()` 挂载时只把 8 个核心工具调用 `ctx.tools.register(tool)`；30 个长尾 `ToolHandle` 留在闭包 `autoDeferred` 中，不注册。`tool.execute` 的 wrapper 在**该会话首次调用任意 ego_\* 工具**时，通过 `exec.agent.ctx.tools.register(tool)` 把长尾注册进调用方 agent 的 scope（用 `agent.ctx.effect(() => dispose)` 回收；agent scope / 插件 dispose 时一并撤销）。没有 agent-scoped 注册能力的宿主才回退成 root scope 一次性补注册。顺带删除了挂载时的 `readBrowserStateWithFallback()` 激活分支。
+
+已在 `tests/dsh-0.4-compat.test.ts` 中用 **真实的 0.4 ToolsService + NativeToolRegistry + dsh-scope.createScope** 验证：两个 agent scope A/B 初始都只有 8 个核心；A 调一次 `ego_help` 后 A 可见 38 个、B 仍 8 个、root 层仍 8 个；B 自己首次调用后也补齐 38 个；销毁 A 的 scope 不影响 B；root 层始终没有被补注册。另在 `tests/tool-profile-auto.test.ts` 覆盖挂载时浏览器在运行也不预激活、无 agent scope 的回退、dispose 回收。
+
+仍未做完整 DSH 0.4 宿主进程 E2E（见第 4 节）。

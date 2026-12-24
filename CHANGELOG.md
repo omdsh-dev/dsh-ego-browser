@@ -2,6 +2,23 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [0.18.0] - 2026-12-24 — 适配 DSH 0.4.0-alpha.1；`toolProfile:auto` 按会话生效；macOS 原生 DPR；DS Bot 铺满
+
+### 修复
+- **`toolProfile: auto` 在 DSH 0.3/0.4 上真正生效，并严格按会话隔离（#144 / #148）**：0.3 起 `ctx.tools.register(tool)` 只接受一个参数，0.2.x 的 `{ when }` 谓词被静默忽略，`auto` 实际退化成 `full`（38 个工具全注册）；挂载时「浏览器进程存活就激活」还会被上一会话残留的进程误触发。现在挂载时只全局注册 8 个核心工具；其余 30 个 `ToolHandle` 进入延迟队列，在**本会话**第一次调用任意 `ego_*` 时通过 `exec.agent.ctx.tools.register(...)` 注册进该 agent 的 scope（随 agent scope / 插件卸载回收），其他会话仍只看得到 8 个核心；不再读挂载时的浏览器状态。宿主没有 agent-scoped 注册能力时，退化为首次调用后在 root scope 一次性补注册。`full` / `lite` 行为不变。
+- **macOS 恢复原生 Retina 缩放（#143，@SparklingAstronaut）**：内置 runtime 无条件传 `--force-device-scale-factor=1`，会把 Retina 上的 Chrome UI 钉在 DPR=1 的半分辨率下发糊。现在只在非 darwin 平台传该 flag（Linux/Windows 的 1280 CSS px 视口行为不变），新增跨平台回归测试 `tests/chrome-launch-flags.test.ts`。
+- **删除失效的 `@deepseek-ai/dsh-client-ui-settings-plugins` 声明（#146）**：该包自 0.2.2-rc.3 已从 DSH 移除。`dsh.client.inject` 现在只剩 `@deepseek-ai/dsh-client-locale`，同时删除对应的 `peerDependencies` 与 `peerDependenciesMeta` 两项。0.4 的客户端模块加载器对缺失的 inject 条目本就跳过。
+
+### 新增
+- **DS Bot 桌面端观察窗「铺满 / 还原」（#147）**：`ui/dsbot.mjs` 补齐网页端已有的纵向填充能力——按舞台尺寸（≥240×160，180ms 防抖，2px 容差去重）`POST /api/ego/viewport { targetId, width, height, deviceScaleFactor }`，ResizeObserver 跟随缩放重发；关闭 / 切换页面 / 释放浏览器 / 面板卸载时 `clear:true` 还原页面真实尺寸；铺满时页面列表收起、舞台占满剩余空间；无页面时按钮禁用。
+- **DSH 0.4.0-alpha.1 兼容验证与开发依赖对齐**：类型检查/测试从 0.1.2 的旧 peer 类型升级到 `0.4.0-alpha.1`（`dsh-tools` / `dsh-settings` / `dsh-typert-protocol` / `dsh-scope`）、cordis `~4.2.2-alpha.3`、schemastery `~3.20.2-alpha.3`。新增 `tests/dsh-0.4-compat.test.ts`：用真实的 0.4 `ToolsService` + `NativeToolRegistry` 挂载插件（full / lite / auto），在真实 Cordis 4.2 上验证 Remote 标记与 volatile Config 往返，并用 `createScope` 实证 auto 按 agent scope 隔离；同时固化 `register` 1 参忽略 `when` 的 0.4 行为。0.4.0-alpha.1 已加入 `tests/plugin-compat.test.ts` 的验证主机列表。完整审计见 `docs/dsh-0.4-alpha1-compat.md`。
+- `pnpm-workspace.yaml`：按 pnpm 11.7 的规则，用单条 `||` 精确版本联合给 0.4 alpha 的新发布传递依赖加入 `minimumReleaseAgeExclude`（不关闭 supply-chain 检查）。
+
+### 测试
+- 全量 **955 passed / 8 skipped**（96 个测试文件），`pnpm typecheck` 通过，`pnpm build` 通过（0.4.0-alpha.1 类型）。
+- 重写 `tests/tool-profile-auto.test.ts`：旧 mock 自己实现了宿主并不支持的 `when` 过滤；新测试断言挂载时只有 8 个全局注册、A 会话首次调用后仅 A 的 scope 补齐 38 个、B 仍 8、挂载时浏览器在运行也不预激活、无 agent scope 宿主回退、dispose 全部回收。
+- `tests/dsh-0.4-compat.test.ts` 11 例（真实 0.4 类）；`tests/dsbot-ui.test.ts` 8 例（新增 3 例：fit 尺寸/容差 helper + 铺满开关契约）；`tests/chrome-launch-flags.test.ts` 3 例（darwin 不强制 DPR，linux/win32 仍强制）。
+
 ## [0.17.3] - 2026-12-15 — 修复：登录 Cookie 真正落盘 + 快照 ref 跨快照保留（#139 / #141）
 
 ### 修复

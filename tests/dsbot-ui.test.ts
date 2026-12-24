@@ -107,3 +107,30 @@ describe('dsBot desktop UI adapter contract (#120)', () => {
     expect(second.disposed).toContain('ego-browser')
   })
 })
+
+describe('dsBot desktop panel fit-to-stage (#147)', () => {
+  it('dsbotFitSize mirrors the web panel limits (240x160) and rounds sub-pixel stage sizes', () => {
+    expect(adapter.dsbotFitSize(800, 600)).toEqual({ width: 800, height: 600 })
+    expect(adapter.dsbotFitSize(800.4, 600.6)).toEqual({ width: 800, height: 601 })
+    expect(adapter.dsbotFitSize(239, 160)).toBeNull()
+    expect(adapter.dsbotFitSize(240, 159)).toBeNull()
+    expect(adapter.dsbotFitSize(Number.NaN, 600)).toBeNull()
+    expect(adapter.dsbotFitSize(800, Number.POSITIVE_INFINITY)).toBeNull()
+  })
+
+  it('dsbotFitIsCurrent ignores the 2px resize jitter and rejects a missing fit', () => {
+    expect(adapter.dsbotFitIsCurrent({ width: 800, height: 600 }, { width: 802, height: 598 })).toBe(true)
+    expect(adapter.dsbotFitIsCurrent({ width: 800, height: 600 }, { width: 803, height: 600 })).toBe(false)
+    expect(adapter.dsbotFitIsCurrent(null, { width: 800, height: 600 })).toBe(false)
+  })
+
+  it('the panel exposes a 铺满 toggle wired to /api/ego/viewport with clear on leave', () => {
+    const source = readFileSync(new URL('../ui/dsbot.mjs', import.meta.url), 'utf8')
+    expect(source).toContain("'/api/ego/viewport'")
+    expect(source).toContain("fitMode ? '还原' : '铺满'")
+    expect(source).toContain("disabled: current === null")
+    expect(source).toContain('JSON.stringify({ targetId, clear: true })')
+    expect(source).toContain('ResizeObserver')
+    expect(source).toContain("!fitMode && h('ul'")
+  })
+})

@@ -30,6 +30,25 @@ const SELECT_GRACE_MS = 3000
 const RELEASE_ARM_MS = 4000
 const MAX_CACHED_FRAMES = 12
 const LIVE_WINDOW_MS = 5000
+const FIT_DEBOUNCE_MS = 180
+const FIT_MIN_WIDTH = 240
+const FIT_MIN_HEIGHT = 160
+
+/** The stage CSS size a page is laid out at while 铺满 is on, or null when too small. */
+export function dsbotFitSize(stageWidth, stageHeight) {
+  if (!Number.isFinite(stageWidth) || !Number.isFinite(stageHeight)) return null
+  const width = Math.round(stageWidth)
+  const height = Math.round(stageHeight)
+  if (width < FIT_MIN_WIDTH || height < FIT_MIN_HEIGHT) return null
+  return { width, height }
+}
+
+/** Same tolerance as the DSH panel's fitIsCurrent: ignore sub-pixel/sidebar jitter. */
+export function dsbotFitIsCurrent(applied, target, tolerance = 2) {
+  return applied !== null && applied !== undefined
+    && Math.abs(applied.width - target.width) <= tolerance
+    && Math.abs(applied.height - target.height) <= tolerance
+}
 
 // The canonical agent-browser glyph (same geometry as the DSH tab icon).
 const ICON_PATHS = [
@@ -117,6 +136,13 @@ export function apply(ctx) {
     const [notice, setNotice] = useState('')
     const [releaseArmed, setReleaseArmed] = useState(false)
     const [busy, setBusy] = useState(false)
+    const [fitMode, setFitMode] = useState(false)
+    // 铺满: the stage element, who the last /api/ego/viewport apply belongs
+    // to, and the size the host acknowledged. Refs — the resize loop and the
+    // unmount cleanup read/write these without re-subscribing.
+    const stageRef = useRef(null)
+    const fitTargetRef = useRef(null)
+    const fitAppliedRef = useRef(null)
     // Watch lease bookkeeping, mirroring LivePreviewController's _syncWatch:
     // the capture backend only streams while a lease for this client is held,
     // and the worker renews it for as long as our SSE stream is open.
@@ -282,6 +308,9 @@ export function apply(ctx) {
           setSpaces([])
           setFrames({})
           setSelectedId(null)
+          setFitMode(false)
+          fitTargetRef.current = null
+          fitAppliedRef.current = null
         } else {
           setNotice((res.data && res.data.error) || `释放失败 (HTTP ${res.status})`)
         }
@@ -302,6 +331,134 @@ export function apply(ctx) {
     }, [spaces, selectedId])
 
     const currentTargetId = current ? current.targetId : null
+
+    // ── 铺满 (fit the page to the stage, #147) ────────────────────────────
+    // Same protocol the DSH watch panel uses: POST /api/ego/viewport for the
+    // stage's CSS size (>= 240x160), re-sent when the ResizeObserver sees a
+    // real change, and a clear for the page that was laid out as soon as the
+    // toggle goes off, the page changes, the browser is released, or the pane
+    // unmounts. keepalive so an unmount's clear still reaches the host.
+    const clearFittedPage = useCallback((targetId) => {
+      if (!targetId) return Promise.resolve({ ok: true })
+      return jsonFetch('/api/ego/viewport', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ targetId, clear: true }),
+        keepalive: true,
+      })
+    }, [])
+
+    const prevTargetRef = useRef(null)
+    useEffect(() => {
+      const prev = prevTargetRef.current
+      if (prev !== null && prev !== currentTargetId && fitTargetRef.current === prev) {
+        // A fit lives only while its page is watched live: give the page we
+        // leave its own viewport back (same rule as the web panel's
+        // fitsToRelease).
+        fitTargetRef.current = null
+        fitAppliedRef.current = null
+        void clearFittedPage(prev)
+      }
+      prevTargetRef.current = currentTargetId
+    }, [currentTargetId, clearFittedPage])
+
+    useEffect(() => () => {
+      const id = fitTargetRef.current
+      fitTargetRef.current = null
+      fitAppliedRef.current = null
+      if (id !== null) void clearFittedPage(id)
+    }, [clearFittedPage])
+
+    const fitActive = fitMode && currentTargetId !== null
+    useEffect(() => {
+      if (!fitActive) return undefined
+      const stage = stageRef.current
+      if (!stage) return undefined
+      let timer = null
+      let alive = true
+      const send = () => {
+        timer = null
+        if (!alive) return
+        const size = dsbotFitSize(stage.clientWidth, stage.clientHeight)
+        if (size === null) return
+        if (fitTargetRef.current === currentTargetId && dsbotFitIsCurrent(fitAppliedRef.current, size)) return
+        fitTargetRef.current = currentTargetId
+        // Remember the requested size optimistically: the next resize callback
+        // with the same size then dedupes instead of re-sending per frame.
+        fitAppliedRef.current = size
+        jsonFetch('/api/ego/viewport', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            targetId: currentTargetId,
+            width: size.width,
+            height: size.height,
+            deviceScaleFactor: (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
+          }),
+        }).then((res) => {
+          if (!alive) return
+          if (res.failed || !res.data || res.data.ok !== true) {
+            setFitMode(false)
+            fitTargetRef.current = null
+            fitAppliedRef.current = null
+            setNotice('铺满失败：' + (res.data && res.data.error ? res.data.error : (res.failed ? '网络错误' : 'HTTP ' + res.status)))
+            return
+          }
+          const viewport = res.data.viewport
+          if (viewport && Number(viewport.width) > 0 && Number(viewport.height) > 0) {
+            fitAppliedRef.current = { width: Math.round(viewport.width), height: Math.round(viewport.height) }
+          }
+          setNotice('')
+        })
+      }
+      const schedule = (immediately) => {
+        if (timer !== null) clearTimeout(timer)
+        timer = setTimeout(send, immediately ? 0 : FIT_DEBOUNCE_MS)
+      }
+      let observer = null
+      if (typeof ResizeObserver !== 'undefined') {
+        let seen = false
+        try {
+          // The first callback only reports the size the stage already has.
+          observer = new ResizeObserver(() => { if (seen) schedule(false); else seen = true })
+          observer.observe(stage)
+        } catch (err) {
+          observer = null
+        }
+      }
+      schedule(true)
+      return () => {
+        alive = false
+        if (timer !== null) clearTimeout(timer)
+        if (observer) { try { observer.disconnect() } catch (err) {} }
+      }
+    }, [fitActive, currentTargetId])
+
+    const toggleFit = useCallback(() => {
+      if (currentTargetId === null) {
+        setNotice('没有可铺满的页面')
+        return
+      }
+      if (fitMode) {
+        setFitMode(false)
+        const targetId = fitTargetRef.current || currentTargetId
+        fitTargetRef.current = null
+        fitAppliedRef.current = null
+        setNotice('')
+        void clearFittedPage(targetId).then((res) => {
+          if (res.failed || !res.data || res.data.ok !== true) {
+            setNotice('还原失败：' + (res.data && res.data.error ? res.data.error : (res.failed ? '网络错误' : 'HTTP ' + res.status)))
+          }
+        })
+        return
+      }
+      if (dsbotFitSize(stageRef.current && stageRef.current.clientWidth, stageRef.current && stageRef.current.clientHeight) === null) {
+        setNotice('面板太小，无法铺满')
+        return
+      }
+      setNotice('')
+      setFitMode(true)
+    }, [fitMode, currentTargetId, clearFittedPage])
 
     // Hold the capture watch lease on the page the panel shows. `start` on the
     // first live page, `switch` when the panel's page changes, `stop` when the
@@ -385,6 +542,14 @@ export function apply(ctx) {
         }),
         h('button', { className: 'ego-dsb-btn ego-dsb-btn--accent', type: 'submit', disabled: busy, title: '打开新页面' }, '打开'),
         h('button', {
+          className: fitMode ? 'ego-dsb-btn ego-dsb-btn--on' : 'ego-dsb-btn',
+          type: 'button',
+          disabled: current === null,
+          'aria-pressed': fitMode ? 'true' : 'false',
+          title: fitMode ? '还原页面原始大小' : '把页面铺满预览区域',
+          onClick: toggleFit,
+        }, fitMode ? '还原' : '铺满'),
+        h('button', {
           className: releaseArmed ? 'ego-dsb-btn ego-dsb-btn--danger' : 'ego-dsb-btn',
           type: 'button',
           disabled: busy,
@@ -405,8 +570,8 @@ export function apply(ctx) {
         h('div', { className: 'ego-dsb-empty-hint' },
           '在上方输入网址并点击"打开"，或在对话中调用 ego_* 工具，浏览器会随第一个调用自动启动。'),
       ),
-      current !== null && h('div', { className: 'ego-dsb-live' },
-        h('div', { className: 'ego-dsb-stage' },
+      current !== null && h('div', { className: fitMode ? 'ego-dsb-live ego-dsb-live--fit' : 'ego-dsb-live' },
+        h('div', { className: 'ego-dsb-stage', ref: stageRef },
           frameUrl
             ? h('img', { className: 'ego-dsb-frame', src: frameUrl, alt: '', 'data-ego-frame': 'true' })
             : h('div', { className: 'ego-dsb-frame-wait' }, '等待画面…'),
@@ -416,7 +581,7 @@ export function apply(ctx) {
           h('span', { className: 'ego-dsb-meta-title' }, isBlankUrl(current.url) ? '(空白页)' : (current.title || current.url || '(无标题)')),
           !isBlankUrl(current.url) && h('span', { className: 'ego-dsb-meta-url' }, pageSubtitle(current.url)),
         ),
-        h('ul', { className: 'ego-dsb-pages' },
+        !fitMode && h('ul', { className: 'ego-dsb-pages' },
           (spaces || []).map((page) => h('li', {
             key: page.targetId,
             className: 'ego-dsb-page' + (page.targetId === current.targetId ? ' ego-dsb-page--current' : ''),
@@ -498,6 +663,7 @@ const PANEL_CSS = `.ego-dsb-root {
 .ego-dsb-btn:disabled { opacity: 0.5; cursor: default; }
 .ego-dsb-btn--accent { background: var(--ego-accent); color: var(--bt-accent-ink, #ffffff); }
 .ego-dsb-btn--accent:hover:not(:disabled) { background: var(--ego-accent); }
+.ego-dsb-btn--on { background: var(--ego-accent-soft); color: var(--ego-accent); }
 .ego-dsb-btn--danger { background: var(--ego-danger); color: #ffffff; }
 .ego-dsb-notice {
   flex: none; padding: 5px 10px; font-size: 11px; line-height: 1.5;
@@ -515,6 +681,7 @@ const PANEL_CSS = `.ego-dsb-root {
 .ego-dsb-status-title { font-size: 13px; font-weight: 600; color: var(--ego-danger); }
 .ego-dsb-status-meta { font-size: 11px; color: var(--ego-text-2); word-break: break-all; max-width: 100%; }
 .ego-dsb-live { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.ego-dsb-live--fit .ego-dsb-stage { flex: 1 1 auto; }
 .ego-dsb-stage {
   flex: 1 1 56%; min-height: 0; position: relative; display: flex;
   align-items: center; justify-content: center; overflow: hidden;
@@ -545,4 +712,3 @@ const PANEL_CSS = `.ego-dsb-root {
 `
 
 export default apply
-

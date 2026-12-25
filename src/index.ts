@@ -239,7 +239,7 @@ export function waitForHumanScript(
     `  if (__hc && __hc.detected) __saw = true\n` +
     `  __last = __hc\n` +
     selectorCheck +
-    `  if (!(__hc && __hc.detected) && __selOk) { __resolved = true; break }\n` +
+    `  if (__hc && !__hc.detected && __selOk) { __resolved = true; break }\n` +
     `  if (Date.now() - __wb >= ${opts.timeoutMs}) break\n` +
     `  __polls++\n` +
     `  await page.waitForTimeout(${opts.pollMs})\n` +
@@ -961,13 +961,13 @@ export async function runWithStaleSpaceRetry(
   cfg: EgoRuntimeConfig,
   exec: ExecLike,
   buildScript: () => string,
-  graceOverrideMs?: number,
+  residentTimeoutMs?: number,
 ): Promise<WarmupResult> {
   try {
-    let result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+    let result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, residentTimeoutMs))
     if (!result.ok && /task space not found: \d+/.test(result.error ?? '')) {
       cfg.spaceTracker.resetToName()
-      result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, graceOverrideMs))
+      result = await withWarmupRetry(() => runEgoScript(ctx.subprocess, buildScript(), exec, cfg, residentTimeoutMs))
     }
     if (!result.ok && isColdStartError(result.error ?? '')) cfg.onColdStartFailure?.()
     return result
@@ -1220,7 +1220,8 @@ function residentFrameToResult(frame: ResidentFrame): WarmupResult {
 }
 
 
-async function runEgoScript(subprocess: SubprocessService, script: string, exec: ExecLike, cfg: EgoRuntimeConfig, graceOverrideMs?: number): Promise<WarmupResult> {
+async function runEgoScript(subprocess: SubprocessService, script: string, exec: ExecLike, cfg: EgoRuntimeConfig, residentTimeoutMs?: number): Promise<WarmupResult> {
+  if (exec.signal?.aborted) return { ok: false, error: 'ego-browser tool aborted', stdout: '', stderr: '' }
   // #87: egoBin is executed as `node <egoBin>`; fail before spawning when it
   // points at a Windows executable (e.g. the official ego-browser.exe).
   const egoBinCheck = validateEgoBinPath(cfg.egoBin)
@@ -1239,7 +1240,7 @@ async function runEgoScript(subprocess: SubprocessService, script: string, exec:
       try {
         const frame = await transport.run(script, {
           ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
-          ...(Number.isFinite(graceOverrideMs) && graceOverrideMs! > 0 ? { graceMs: graceOverrideMs! } : {}),
+          ...(residentTimeoutMs === undefined ? {} : { graceMs: residentTimeoutMs }),
         })
         const result = residentFrameToResult(frame)
         if (result.ok) {
@@ -1304,9 +1305,7 @@ async function runEgoScript(subprocess: SubprocessService, script: string, exec:
         },
         stderr: { maxBytes: 512_000, spill: { maxBytes: 2_000_000 } },
       },
-      graceMs: Number.isFinite(graceOverrideMs) && graceOverrideMs! > 0
-        ? graceOverrideMs!
-        : cfg.graceMs,
+      graceMs: cfg.graceMs,
       ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
     })
   } catch (err) {
@@ -4725,6 +4724,12 @@ function registerReplayTool(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: 
 // ── ego_help: built-in tool / category index ───────────────────────────────
 /** Register ego_help / ego_doctor / ego_script. */
 function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: ToolHandle) => void): void {
+  let userQuestions: EgoContext['userQuestions']
+  ctx.inject?.(['userQuestions'], (questionCtx) => {
+    const service = questionCtx.userQuestions
+    userQuestions = service
+    questionCtx.effect?.(() => () => { if (userQuestions === service) userQuestions = undefined })
+  })
   reg(
     defineTool({
       name: 'ego_captcha',
@@ -4772,7 +4777,7 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
     defineTool({
       name: 'ego_wait_for_human',
       description:
-        'Hand the page to the human for a CAPTCHA / login / 2FA / confirmation, then wait until it is cleared. Say what you need in the conversation FIRST ("solve the challenge in the agent browser window, I will wait"), then call this. It polls the page until the challenge disappears — and, when `selector` is given, until that selector exists — returning { needed, resolved, waitedMs }. A timeout is not an error: resolved=false means "still not done", so report back and call again. This is a deliberate blocking wait; do not route it through approval flows, which auto-reject under policy "never".',
+        'Wait for a user to finish login, CAPTCHA, 2FA, or confirmation. Tell the user what to do first. When the host supports interactive questions, the user can submit confirmation to end this same wait early. The tool also finishes when it observes a clear CAPTCHA and matches any supplied selector. For login, 2fa, or confirm without a selector, it waits for confirmation or timeout. After confirmedBy=user, inspect the page before continuing. A normal timeout returns resolved=false.',
       parameters: {
         reason: {
           type: 'string',
@@ -4789,7 +4794,7 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
         selector: {
           type: 'string',
           description:
-            'Optional selector that must also exist before returning (e.g. a post-login element). Omitting it waits only for the challenge to clear.',
+            'Selector for an element that must exist before returning. Automatic login detection requires a post-login selector.',
         },
         space: { type: 'string', description: 'Task-space name or numeric id; defaults to this session’s space.' },
       },
@@ -4809,12 +4814,27 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
       timeoutMs: TOOL_TIMEOUT_MS,
       execute: async (args: Record<string, unknown>, exec: ToolExec) =>
         withEgoLock(() => observeEgoTool(cfg, 'ego_wait_for_human', args, async () => {
-          {
-            markEgoToolCall(callingSessionId(exec))
+          const sessionId = callingSessionId(exec)
+          pendingSessionId = sessionId
+          try {
+            markEgoToolCall(sessionId)
+            const reason = str(args.reason, 'confirm')
+            const selector = str(args.selector, '').trim()
+            const requestedReason = str(args.reason, '').trim().toLowerCase()
+            const pollPage = selector !== '' || !['login', '2fa', 'confirm'].includes(requestedReason)
+            const questions = exec.agent == null ? undefined : userQuestions
             const timeoutMs = Math.min(110_000, Math.max(5_000, num(args.timeoutSec, 60) * 1000))
             const pollMs = Math.min(10_000, Math.max(250, num(args.pollMs, 1500)))
-            const selector = str(args.selector, '')
-            const spaceKey = String(str(args.space, cfg.defaultSpace))
+            const startedAt = Date.now()
+            const pending = () => ({ ok: true, needed: true, resolved: false, reason, waitedMs: Date.now() - startedAt })
+            const unavailable = () => ({
+              ...pending(),
+              hint: 'The host has no interactive confirmation for this call. Ask the user in chat, or provide a selector that appears after completion.',
+            })
+            exec.signal?.throwIfAborted()
+            if (!pollPage && questions === undefined) return unavailable()
+
+            const spaceKey = scopedTargetKey(sessionId, str(args.space, cfg.defaultSpace))
             const build = () => {
               pendingTargetPin = cfg.targetTracker.get(spaceKey)
               pendingViewport = cfg
@@ -4829,14 +4849,53 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
                 pendingViewport = undefined
               }
             }
-            const result = await runWithStaleSpaceRetry(ctx, cfg, exec, build)
+            const stop = new AbortController()
+            const signal = exec.signal ? AbortSignal.any([exec.signal, stop.signal]) : stop.signal
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const pageWait = pollPage
+              ? runWithStaleSpaceRetry(ctx, cfg, { signal }, build, timeoutMs + 5_000).then(result => ({ kind: 'page', result }) as const)
+              : new Promise<{ kind: 'timeout' }>(resolve => {
+                  const finish = () => resolve({ kind: 'timeout' })
+                  timer = setTimeout(finish, timeoutMs)
+                  signal.addEventListener('abort', finish, { once: true })
+                })
+            const questionId = 'ego-wait-for-human'
+            const isLogin = requestedReason === 'login'
+            const label = isLogin ? '已登录，继续' : '已完成，继续'
+            const question = isLogin
+              ? '请在 Agent 浏览器完成登录。页面显示已登录后，请确认继续。'
+              : '请在 Agent 浏览器完成刚才提示的操作，完成后确认继续。'
+            const userWait = questions === undefined ? pageWait : (async () => {
+              try {
+                const { answers } = await questions.ask({
+                  agent: exec.agent,
+                  signal,
+                  questions: [{ id: questionId, question, options: [{ label }] }],
+                })
+                if (answers.some(item => item.id === questionId && item.selected.includes(label))) return { kind: 'user' } as const
+              } catch {
+                if (!pollPage) return { kind: 'unavailable' } as const
+              }
+              return pageWait
+            })()
+            const completed = await Promise.race([pageWait, userWait]).finally(async () => {
+              clearTimeout(timer)
+              stop.abort()
+              // Keep the browser lock until the polling process has stopped.
+              await pageWait.catch(() => {})
+            })
+            exec.signal?.throwIfAborted()
+            if (completed.kind === 'user') return { ...pending(), resolved: true, confirmedBy: 'user' }
+            if (completed.kind === 'unavailable') return unavailable()
+            if (completed.kind === 'timeout') return { ...pending(), hint: 'Still waiting for the user to finish.' }
+            const { result } = completed
             if (!result.ok) {
               return {
                 ok: false,
                 needed: true,
                 resolved: false,
                 waitedMs: 0,
-                reason: str(args.reason, 'confirm'),
+                reason,
                 error: result.error,
               }
             }
@@ -4852,13 +4911,15 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
               detected: !!p.detected,
               kind: (p.kind as string | null) ?? null,
               url: (p.url as string | null) ?? null,
-              reason: str(args.reason, 'confirm'),
+              reason,
               ...(resolved
-                ? {}
+                ? { confirmedBy: 'page' }
                 : {
                     hint: 'still waiting after the timeout. Make sure the user knows which window to use (the agent browser window / watch panel), say what to click, then call ego_wait_for_human again.',
                   }),
             }
+          } finally {
+            pendingSessionId = undefined
           }
         })),
       presentCall: (args: unknown) => ({ card: 'generic', title: toolCallTitle('ego_wait_for_human', args), kind: 'other', rawInput: null }),

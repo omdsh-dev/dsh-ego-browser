@@ -78,8 +78,12 @@ export function parseDevToolsActivePortFile(text: unknown): DevToolsActivePort |
  * /json/version probe the runtime trusts (chrome.mjs probe()).
  */
 export async function probeDevToolsEndpoint(port: number, timeoutMs = 1500): Promise<string | null> {
+  return probeDevToolsBase(`http://127.0.0.1:${port}`, timeoutMs)
+}
+
+async function probeDevToolsBase(base: string, timeoutMs = 1500): Promise<string | null> {
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) })
+    const response = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(timeoutMs) })
     if (!response.ok) return null
     const info = await response.json() as { webSocketDebuggerUrl?: unknown } | null
     const wsUrl = info?.webSocketDebuggerUrl
@@ -142,7 +146,15 @@ export async function resolveBrowserEndpoint(options: {
   timeoutMs?: number
 }): Promise<BrowserEndpoint | null> {
   const env = options.env ?? process.env
-  if (env.EGO_LINUX_CDP_URL) return { wsUrl: env.EGO_LINUX_CDP_URL, port: null, source: 'env' }
+  const target = env.EGO_LINUX_CDP_URL?.trim()
+  if (target) {
+    if (/^wss?:\/\//i.test(target)) return { wsUrl: target, port: null, source: 'env' }
+    // Re-resolve on reconnect: the browser id rotates on container restarts.
+    // Never fall back to a different browser when the explicit target is down.
+    const base = target.replace(/\/+$/, '')
+    const wsUrl = await probeDevToolsBase(/^https?:\/\//i.test(base) ? base : `http://${base}`, options.timeoutMs)
+    return wsUrl && /^wss?:\/\//i.test(wsUrl) ? { wsUrl, port: null, source: 'env' } : null
+  }
   const port = await readStatePort(options.stateFile)
   if (port !== null) {
     const wsUrl = await probeDevToolsEndpoint(port, options.timeoutMs)

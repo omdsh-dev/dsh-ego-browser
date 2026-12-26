@@ -165,6 +165,14 @@ export interface ResolvedConfig {
   toolProfile: 'full' | 'lite' | 'auto'
   /** Minutes without an ego_* call before the backing browser is auto-stopped. 0 = off. */
   idleTimeoutMin: number
+  /** Minutes without use before a tab of an agent is closed. 0 = off. */
+  tabIdleMin: number
+  /** Memory limit of the agent browser in MB. 0 = off. */
+  memoryLimitMb: number
+  /** Seconds the element tools wait for a missing element. */
+  elementTimeoutSec: number
+  /** Language of the page and of the texts agents read. */
+  language: 'auto' | 'en' | 'zh'
   /** True = the live frame relay (ego-cast worker + cast routes) is turned off entirely. */
   disableFrameRelay: boolean
   /** Opt in to opening the TUI browser panel on the first browser tool call. */

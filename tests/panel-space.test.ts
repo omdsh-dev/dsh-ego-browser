@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createActiveSpaceTracker, openPanelWindow, panelSpaceName, spaceNameForSession } from "../src/index.ts";
+import { TabActivity } from "../src/tab-keeper.ts";
 
 // POST /api/ego/open-window carries the calling conversation's sessionId so the
 // page lands in THAT conversation's task space (dsh-agent-<sid8>), the same name
@@ -35,6 +36,7 @@ function harness({ scoped, base = "dsh-agent", selected }: FakeOptions = {}) {
     configuredDefaultSpace: base, spaceTracker: tracker,
     get defaultSpace() { return tracker.current(); },
     ...(scoped === undefined ? {} : { sessionScopedSpaces: scoped }),
+    tabActivity: new TabActivity(),
   };
   return { ctx: ctx as never, cfg: cfg as never, plain: cfg, scripts };
 }
@@ -90,6 +92,8 @@ describe("openPanelWindow targets the calling conversation's task space", () => 
     expect(h.scripts).toHaveLength(1);
     expect(spaceOf(h.scripts[0]!)).toBe("dsh-agent-aaaa1111");
     expect(h.scripts[0]).toContain('ego.createWindow("https://example.com")');
+    // A person opened it, so the tab keeper leaves it alone.
+    expect(h.plain.tabActivity.isKept("T9")).toBe(true);
   });
 
   it("two conversations get two different spaces", async () => {

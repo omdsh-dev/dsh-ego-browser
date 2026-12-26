@@ -6,6 +6,7 @@
 // NO volatile field at all the host refuses the edit outright with
 // `Plugin entry "ego-browser" has no volatile fields`.
 import z from '@deepseek-ai/schemastery'
+import { normalizeLanguageSetting } from './language.ts'
 import type { RawConfig, ResolvedConfig } from './types.ts'
 
 const backend = z.union(['auto', 'cdp', 'ffmpeg'])
@@ -20,6 +21,10 @@ const encoder = z.union([
 // the live-commit path instead, and the settings form can then write them
 // without restarting the plugin.
 const prefs = {
+  language: z.union(['auto', 'en', 'zh']).description('Language of the settings page, the watch panel and the texts agents read (hints, rules, ego_help). auto = the page follows DSH, agent texts follow the system locale.'),
+  tabIdleMin: z.number().min(0).max(1440).step(1).description('Close a tab after N minutes without use (0 = off, only the 30 minute rule of the runtime for whole task spaces stays). Tabs with typed text, playing media or in the hands of the user are kept; the last tab is emptied instead of closed.'),
+  memoryLimitMb: z.number().min(0).max(65536).step(1).description('Memory limit of the agent browser in MB (0 = off). Over the limit the tabs unused the longest are closed first; if that is not enough, the browser is stopped once no tool has used it for 5 minutes and starts again on demand.'),
+  elementTimeoutSec: z.number().min(1).max(60).step(1).description('How long click, fill, read and similar tools wait for an element that is not there yet (default 10). A lower value tells the agent sooner.'),
   tuiAutoOpenPanel: z.boolean().description('Open the TUI Agent Browser panel on the first ego_* call. Default off; activity still appears in the badge and status.'),
   isolateSpaces: z.boolean().description('Space isolation: false = persistent profile (keep logins across restarts); true = isolated sandbox.'),
   sessionScopedSpaces: z.boolean().description('Give each DSH session its own task space (dsh-agent-<session>) so concurrent sessions and subagents do not share tabs or steal each other\'s active tab. Off = one shared space.'),
@@ -316,6 +321,11 @@ export function resolveConfig(config: RawConfig = {}): ResolvedConfig {
       : !(config.sessionScopedSpaces === 'false' || config.sessionScopedSpaces === '0' || config.sessionScopedSpaces === 0),
     toolProfile: config.toolProfile === 'auto' ? 'auto' : config.toolProfile === 'lite' ? 'lite' : 'full',
     idleTimeoutMin: finiteIn(config.idleTimeoutMin, 0, 1440) ? config.idleTimeoutMin : 0,
+    // Both opt-in: nothing is closed unless the user asked for it.
+    tabIdleMin: finiteIn(config.tabIdleMin, 0, 1440) ? config.tabIdleMin : 0,
+    memoryLimitMb: finiteIn(config.memoryLimitMb, 0, 65536) ? config.memoryLimitMb : 0,
+    elementTimeoutSec: finiteIn(config.elementTimeoutSec, 1, 60) ? config.elementTimeoutSec : 10,
+    language: normalizeLanguageSetting(config.language),
     // Default false (= frame relay ON, unchanged behavior); the switch is opt-in.
     disableFrameRelay: typeof config.disableFrameRelay === 'boolean' ? config.disableFrameRelay : config.disableFrameRelay === 'true' || config.disableFrameRelay === '1' || config.disableFrameRelay === 1,
     // #56: opt-in resident executor (default false = today's spawn-per-call

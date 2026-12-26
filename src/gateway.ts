@@ -35,6 +35,7 @@ const API_PREFIX = '/ego/api'
 /** Config keys the `set` endpoint accepts (allow-list; unknown keys are dropped). */
 const ALLOWED_KEYS = new Set<string>([
   'isolateSpaces', 'idleTimeoutMin', 'disableFrameRelay',
+  'language', 'tabIdleMin', 'memoryLimitMb', 'elementTimeoutSec',
   'toolProfile',
   'residentExecutor', 'residentIdleMin',
   'sessionScopedSpaces', 'rulesPrompt', 'tuiAutoOpenPanel',

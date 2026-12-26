@@ -10,6 +10,9 @@
  * `ego_help` will not find it.
  */
 
+import { EGO_HELP_TEXTS_EN } from './help-en.ts'
+import { pickText } from './language.ts'
+
 export type EgoHelpMode = 'inline' | 'lookup'
 /** Platform/capability gates for topics that only make sense on some hosts. */
 export type EgoHelpWhen = 'windows-macos' | 'native'
@@ -40,7 +43,7 @@ export const EGO_HELP_DOCS: Record<string, EgoHelpEntry> = {
   errors: {
     mode: 'inline',
     text:
-      '【失败码】TIMEOUT=动作超时→先 ego_page_info/ego_snapshot 再决定；LOCATOR_NOT_FOUND=重新 ego_snapshot 重建定位，不要重试旧 selector/ref；STALE_REF=ref 已失效、元素已重建或被替换→按错误提示用新 ref，或重新 ego_snapshot；NAVIGATION_FAILED=核对 URL/网络；DIALOG_BLOCKING=先用 ego_dialog；CAPTCHA=让用户完成或 ego_wait_for_human；USER_CONTROLLING=停下来问用户，不要接管；SPACE_STALE=插件已重置重试，仍失败用 ego_space_open；BROWSER_DOWN=ego_doctor；NO_PAYLOAD=先 ego_page_info；INVALID_ARGS=按提示修正；UNKNOWN=先观察。返回里 actionSent=true 表示动作可能已送达页面：先观察，不要盲目重试；retry=reobserve/retry/never 给出建议。',
+      '【失败码】TIMEOUT=动作超时→先 ego_page_info/ego_snapshot 再决定；LOCATOR_NOT_FOUND=重新 ego_snapshot 重建定位，不要重试旧 selector/ref；STALE_REF=ref 已失效、元素已重建或被替换→按错误提示用新 ref，或重新 ego_snapshot；NOT_CLICKABLE=nothing was clicked, the target is covered, disabled or not visible, the message says by what；TAB_CLOSED=the tab was closed after its idle time or for the memory limit, open the address again with ego_navigate；NAVIGATION_FAILED=核对 URL/网络；DIALOG_BLOCKING=先用 ego_dialog；CAPTCHA=让用户完成或 ego_wait_for_human；USER_CONTROLLING=停下来问用户，不要接管；SPACE_STALE=插件已重置重试，仍失败用 ego_space_open；BROWSER_DOWN=ego_doctor；NO_PAYLOAD=先 ego_page_info；INVALID_ARGS=按提示修正；UNKNOWN=先观察。返回里 actionSent=true 表示动作可能已送达页面：先观察，不要盲目重试；retry=reobserve/retry/never 给出建议。',
   },
   tools: {
     mode: 'inline',
@@ -70,7 +73,7 @@ export const EGO_HELP_DOCS: Record<string, EgoHelpEntry> = {
   input: {
     mode: 'lookup',
     text:
-      'ego_click(selector/坐标, double双击, touch触摸, holdMs长按不移动); ego_fill(填框); ego_key(press组合键 或 text连续键入); ego_check(勾选/取消); ego_select(下拉); ego_upload(文件上传); ego_dialog(接受/取消JS对话框)。H5/移动端页面若忽略鼠标点击，用 ego_click({touch:true})；需要按住方向键等控件用 holdMs（同点按下/抬起，不发 move，不会拖动页面）。',
+      'ego_click(selector/坐标, double双击, touch触摸, holdMs长按不移动, force = click even when covered); ego_fill(填框); ego_key(press组合键 或 text连续键入); ego_check(勾选/取消); ego_select(下拉); ego_upload(文件上传); ego_dialog(接受/取消JS对话框)。H5/移动端页面若忽略鼠标点击，用 ego_click({touch:true})；需要按住方向键等控件用 holdMs（同点按下/抬起，不发 move，不会拖动页面）。',
   },
   'keyboard-mouse': {
     mode: 'lookup',
@@ -144,6 +147,12 @@ export const EGO_HELP_INDEX: Record<string, string> = Object.fromEntries(
   Object.entries(EGO_HELP_DOCS).map(([name, entry]) => [name, entry.text]),
 )
 
+/** The text of one topic in the current agent language. */
+export function egoHelpText(name: string): string {
+  const zh = EGO_HELP_DOCS[name]?.text ?? ''
+  return pickText({ zh, en: EGO_HELP_TEXTS_EN[name] ?? zh })
+}
+
 /** Whether this host can offer the topic at all. */
 export function isEgoHelpVisible(name: string, env: EgoHelpEnv): boolean {
   const entry = EGO_HELP_DOCS[name]
@@ -177,7 +186,7 @@ export function listEgoHelpTopics(env: EgoHelpEnv): {
 export function renderEgoHelpList(env: EgoHelpEnv): string {
   const { inline, lookup, hidden } = listEgoHelpTopics(env)
   const lines = [`inline: ${inline.join(', ')}`, `lookup: ${lookup.join(', ')}`]
-  if (hidden.length > 0) lines.push(`本平台不可用: ${hidden.join(', ')}`)
-  lines.push('', `overview: ${EGO_HELP_DOCS.overview!.text}`)
+  if (hidden.length > 0) lines.push(pickText({ zh: `本平台不可用: ${hidden.join(', ')}`, en: `not available on this platform: ${hidden.join(', ')}` }))
+  lines.push('', `overview: ${egoHelpText('overview')}`)
   return lines.join('\n')
 }

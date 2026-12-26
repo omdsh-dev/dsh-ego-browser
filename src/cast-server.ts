@@ -986,7 +986,7 @@ export function initCastServer(
         const live = port === null ? null : await proxyFrom(port, '/api/watch/status')
         watch = { ...(live || { ok: false, state: 'idle', reason: 'worker not ready' }), frameRelay: true }
       }
-      return { relay: !relayDisabled(), executor, watch, login }
+      return { relay: !relayDisabled(), language: cfg.language ?? 'auto', executor, watch, login }
     },
     async watch(lease: EgoWatchLease): Promise<Record<string, unknown>> {
       if (relayDisabled()) {

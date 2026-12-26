@@ -55,6 +55,8 @@ export interface EgoWatchLease {
 export interface EgoHostStatus {
   /** False while the live frame relay setting is off. */
   relay: boolean
+  /** Setting `language`, so the watch panel speaks the chosen language. */
+  language?: string
   /** Resident/one-shot executor diagnostics (#73); host-only, no worker. */
   executor: Record<string, unknown>
   /** Worker `/api/watch/status` reply, or an idle refusal when no worker runs. */

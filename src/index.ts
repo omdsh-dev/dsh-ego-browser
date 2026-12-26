@@ -41,7 +41,7 @@ import { execFileSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { importLoginCookies } from './login-import.ts'
+import { importLoginCookies, resolveEgoStateDir } from './login-import.ts'
 import { importLoginCookiesFromExtension } from './login-extension.ts'
 import { BrowserStateStore } from './browser-state.ts'
 import { installTui } from './tui/integration.ts'
@@ -49,7 +49,12 @@ import { installBrowserPanel } from './tui/panel.ts'
 import { makeEnsureWorker, proxyFrom, proxyPost, readBrowserStateWithFallback, readTaskSpaceGroups, repairViewportFit } from './worker-client.ts'
 import { safeLocatorSummary, toolCallTitle } from './tui/presentation.ts'
 import { initCastServer, markEgoToolCall, getLastEgoActivity, publishCursor } from './cast-server.ts'
-import { EGO_HELP_DOCS, isEgoHelpVisible, renderEgoHelpList } from './help.ts'
+import { EGO_HELP_DOCS, egoHelpText, isEgoHelpVisible, renderEgoHelpList } from './help.ts'
+import { bindLanguageSetting, pickText } from './language.ts'
+import { ClosedTabs, KEEPER_INTERVAL_MS, MEMORY_STOP_IDLE_MS, TabActivity, belongsToPerson, closedTabMessage, createCdpKeeperBrowser, sweepTabs } from './tab-keeper.ts'
+import { resolveBrowserEndpoint } from './worker/browser-endpoint.ts'
+import { CdpClient } from './worker/cdp-client.ts'
+import { readTaskSpaces } from './task-spaces-file.ts'
 import { failureValue } from './errors.ts'
 import { noteEgoToolUse, registerEgoRulesSection } from './rules.ts'
 import { SnapshotCache, parseSnapshotContinuation, sliceSnapshotText } from './snapshot-diff.ts'
@@ -97,6 +102,11 @@ const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 const DEFAULT_GRACE_MS = 15_000
 const TOOL_TIMEOUT_MS = 120_000
 /** Three-line onboarding shown by ego_status; the full text lives in ego_help. */
+const STATUS_RULES_SUMMARY_EN = [
+  'Call the tools directly: with a known selector click or fill at once, take an ego_snapshot only when you need the structure (a ref is a backendNodeId, valid across snapshots while its node lives in the same document, void after a navigation); ego_tabs list only when unsure about the tabs.',
+  'One page-changing action at a time, then assert the expected state with ego_verify or confirm it with ego_page_info / ego_read_element.',
+  'A timeout of ego_navigate mostly means "the wait was cut off", the page is usually loaded: use wait:false or check with ego_page_info, do not repeat it unchanged; when a target is not found, take a new snapshot and locate it again.',
+].join('\n')
 const STATUS_RULES_SUMMARY = [
   '直接调用即可：已知 selector 可直接 click / fill，需要找结构时才用 ego_snapshot（ref 是 backendNodeId，同一文档内节点存活期间跨快照有效，文档导航后失效）；不确定标签页时才用 ego_tabs list。',
   '每次只做一个会改变页面的动作，之后用 ego_verify 断言预期，或 ego_page_info / ego_read_element 确认效果。',
@@ -189,6 +199,9 @@ let attachmentsStore: AttachmentStoreLike | undefined
  * Appended to interaction results so the "cheapest observation" rule arrives
  * exactly when a repeated action would otherwise be tempting.
  */
+const ACTION_SUCCESS_HINT_EN =
+  'Action done. Assert the expected change with ego_verify, or confirm it with ego_page_info / ego_read_element. Take a new ego_snapshot only to locate something new; if the expected change did not happen, do not repeat the same action.'
+const actionSuccessHint = (): string => pickText({ zh: ACTION_SUCCESS_HINT, en: ACTION_SUCCESS_HINT_EN })
 const ACTION_SUCCESS_HINT =
   '动作已执行。预期变化优先用 ego_verify 断言；否则用 ego_page_info / ego_read_element 确认。需要新定位再 ego_snapshot；若预期变化未出现，不要重复同一动作。'
 
@@ -672,6 +685,13 @@ export function resolveEgoEnv(cfg: Partial<ResolvedConfig>, { platform = process
   if (env.EGO_LINUX_USE_MOCK_KEYCHAIN === undefined && cfg?.useMockKeychain === true && platform === 'darwin') {
     env.EGO_LINUX_USE_MOCK_KEYCHAIN = '1'
   }
+  // The runtime closes all tabs of a task space after 30 idle minutes without
+  // looking at them. With `tabIdleMin` set the tab keeper does that job tab by tab
+  // and keeps typed text, so the runtime's sweep is off. An external browser is not
+  // the keeper's, there the runtime's rule stays.
+  if (env.EGO_LINUX_SPACE_IDLE_MIN === undefined && env.EGO_LINUX_CDP_URL === undefined && (cfg?.tabIdleMin ?? 0) > 0) {
+    env.EGO_LINUX_SPACE_IDLE_MIN = '0'
+  }
   if (env.EGO_ISOLATE_SPACES === undefined && cfg?.isolateSpaces !== undefined) {
     env.EGO_ISOLATE_SPACES = cfg.isolateSpaces ? '1' : '0'
   }
@@ -902,6 +922,54 @@ export async function stopAgentBrowser(
 }
 
 /**
+ * One pass of the tab keeper against the running browser. Does nothing when no
+ * browser runs: it never starts one.
+ * @internal exported for tests
+ */
+export async function runTabKeeper(ctx: EgoContext, cfg: EgoRuntimeConfig): Promise<void> {
+  const stateDir = resolveEgoStateDir()
+  const endpoint = await resolveBrowserEndpoint({ stateFile: join(stateDir, 'browser.json') })
+  if (endpoint === null || endpoint.source === 'env') return
+  const socket = new WebSocket(endpoint.wsUrl)
+  await new Promise<void>((resolveOpen, reject) => {
+    const timer = setTimeout(() => reject(new Error('the browser did not answer')), 4_000)
+    socket.addEventListener('open', () => { clearTimeout(timer); resolveOpen() }, { once: true })
+    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('could not connect to the browser')) }, { once: true })
+  }).catch((error: unknown) => { socket.close(); throw error })
+  const browser = createCdpKeeperBrowser(new CdpClient(socket as unknown as ConstructorParameters<typeof CdpClient>[0]), () => socket.close())
+  try {
+    const spaces = await readTaskSpaces(stateDir)
+    const report = await sweepTabs({
+      browser,
+      spaces,
+      activity: cfg.tabActivity,
+      tabIdleMin: cfg.tabIdleMin,
+      memoryLimitMb: cfg.memoryLimitMb,
+    })
+    for (const tab of report.closed) cfg.closedTabs.add(tab)
+    cfg.keeperState = {
+      ...(cfg.memoryLimitMb > 0 ? { memoryMb: report.memoryMb, overLimit: report.overLimit } : {}),
+      closedTabs: (cfg.keeperState.closedTabs ?? 0) + report.closed.length,
+    }
+    if (report.closed.length > 0) ctx.logger?.info?.(`ego-browser: closed ${report.closed.length} unused tab(s)${report.memoryMb > 0 ? `, browser now at ${report.memoryMb} MB` : ''}`)
+    if (!report.overLimit || Date.now() - getLastEgoActivity() < MEMORY_STOP_IDLE_MS) return
+    // Nothing left to close and nobody is using it: a fresh browser is the only way
+    // down. What keeps a tab open (a person's page, typed text, playing media) also
+    // keeps the browser running.
+    const pages = await browser.pages()
+    const needed = await Promise.all(pages.map((page) =>
+      belongsToPerson(page.targetId, spaces, cfg.tabActivity) || browser.inUse(page.targetId).catch(() => true)))
+    if (needed.includes(true)) return
+    const stopped = await stopAgentBrowser(ctx, cfg)
+    if (!stopped.stopped) return
+    for (const page of pages) cfg.closedTabs.add({ ...page, reason: 'memory', at: Date.now() })
+    ctx.logger?.info?.(`ego-browser: stopped the browser at ${report.memoryMb} MB, over the limit of ${cfg.memoryLimitMb} MB; it starts again with the next ego_* call`)
+  } finally {
+    browser.dispose()
+  }
+}
+
+/**
  * The task space a panel-initiated page belongs to. With a calling conversation
  * (`sessionId`) and session-scoped spaces on, that is the space its own ego_*
  * tools default to (`dsh-agent-<sid8>`), so the page shows up in that
@@ -946,6 +1014,7 @@ async function openPanelWindow(
     const payload = result.value as { targetId?: unknown } | null
     const targetId = payload && typeof payload.targetId === 'string' ? payload.targetId : ''
     if (targetId === '') return { ok: false, error: 'createWindow returned no targetId' }
+    cfg.tabActivity?.keep(targetId)
     return { ok: true, targetId }
   } catch (err) {
     return { ok: false, error: String((err as Error)?.message || err) }
@@ -1052,6 +1121,17 @@ interface EgoRuntimeConfig {
   readonly githubMirror: string
   readonly egoCliArgs: string
   readonly idleTimeoutMin: number
+  /** Minutes without use before a tab is closed, and the memory limit of the browser; 0 = off (src/tab-keeper.ts). */
+  readonly tabIdleMin: number
+  readonly memoryLimitMb: number
+  /** Seconds the element tools wait for a missing element. */
+  readonly elementTimeoutSec: number
+  readonly language: ResolvedConfig['language']
+  /** When each tab was last used, and the tabs closed since; shared by the tools and the sweep. */
+  tabActivity: TabActivity
+  closedTabs: ClosedTabs
+  /** Result of the last sweep for ego_status. */
+  keeperState: { memoryMb?: number; overLimit?: boolean; closedTabs?: number }
   readonly chromeArgs: string
   /** Fixed CSS viewport width for agent pages. 0 = off (browser window size). */
   readonly viewportWidth: number
@@ -1168,7 +1248,7 @@ function stopResidentTransport(): void {
  */
 export function ensureResidentTransport(cfg: EgoRuntimeConfig): ResidentProcess {
   const extraCliArgs = filterArgs(cfg.egoCliArgs ?? '', EGO_CLI_BLOCKED)
-  const key = JSON.stringify([cfg.egoBin, extraCliArgs, cfg.headless === true])
+  const key = JSON.stringify([cfg.egoBin, extraCliArgs, cfg.headless === true, (cfg.tabIdleMin ?? 0) > 0])
   if (residentTransport !== null && residentTransportKey === key && residentTransport.alive) {
     return residentTransport
   }
@@ -1463,6 +1543,21 @@ let pendingTargetPin: string | undefined
 /** Viewport applied by `ensureRealTab()` for the current buildScript call. */
 let pendingViewport: ViewportSpec | undefined
 
+/**
+ * Wait for a missing element, applied by `ensureRealTab()`. Sent with every page
+ * script because a resident runtime keeps the value between calls; tools that do
+ * not look for an element get the runtime's own 10 s back.
+ */
+let pendingDefaultTimeoutMs: number | undefined
+const RUNTIME_DEFAULT_TIMEOUT_MS = 10_000
+const ELEMENT_TOOLS: ReadonlySet<string> = new Set([
+  'ego_click', 'ego_fill', 'ego_check', 'ego_select', 'ego_hover', 'ego_drag', 'ego_upload', 'ego_read_element',
+])
+/** Tools that do not need the tab the session used before, so a closed tab does not concern them. */
+const TAB_FREE_TOOLS: ReadonlySet<string> = new Set([
+  'ego_navigate', 'ego_dsh_open', 'ego_tabs', 'ego_space_open', 'ego_space_close', 'ego_wait',
+])
+
 export interface ViewportSpec {
   viewportWidth?: number
   viewportHeight?: number
@@ -1578,6 +1673,7 @@ export const ensureRealTab = (preferred?: string, viewport?: ViewportSpec, opts?
   const spec = viewport ?? pendingViewport
   const keepCurrent = opts?.keepCurrentIfBlank === true
   return (
+    (pendingDefaultTimeoutMs !== undefined ? `page.setDefaultTimeout?.(${pendingDefaultTimeoutMs})\n` : '') +
     `const __tabs = await browser.listTabs()\n` +
     `const __want = ${pin !== undefined ? j(pin) : 'null'}\n` +
     `const __blank = (u) => /^(about:|chrome:|chrome-extension:|edge:|devtools:|data:)/.test(String(u || ''))\n` +
@@ -2521,14 +2617,22 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
           // AFTER ensureRealTab() has switched to a tab (cdp has no session
           // before that). The script reports back the target it actually used.
           const spaceKey = scopedTargetKey(sessionId, str(args.space, cfg.defaultSpace))
+          // The tab was closed to free memory: say so once. Falling through would
+          // run the action on whatever other tab happens to be open.
+          if (!TAB_FREE_TOOLS.has(opts.name)) {
+            const closedTab = cfg.closedTabs?.take(str(args.tab, '') || cfg.targetTracker.get(spaceKey))
+            if (closedTab !== undefined) return failureValue(opts.name, closedTabMessage(closedTab, cfg))
+          }
           const buildScript = () => {
             pendingTargetPin = cfg.targetTracker.get(spaceKey)
             pendingViewport = cfg
+            pendingDefaultTimeoutMs = ELEMENT_TOOLS.has(opts.name) ? cfg.elementTimeoutSec * 1000 : RUNTIME_DEFAULT_TIMEOUT_MS
             try {
               return opts.buildScript(args)
             } finally {
               pendingTargetPin = undefined
               pendingViewport = undefined
+              pendingDefaultTimeoutMs = undefined
             }
           }
           const result = await runWithStaleSpaceRetry(ctx, cfg, exec, buildScript)
@@ -2549,6 +2653,8 @@ function defineEgoTool(ctx: EgoContext, cfg: EgoRuntimeConfig, opts: EgoToolOpti
             return failure
           }
           recordPinnedTarget(cfg.targetTracker, spaceKey, result.stdout)
+          const usedTab = cfg.targetTracker.get(spaceKey)
+          if (usedTab !== undefined) cfg.tabActivity?.touch(usedTab)
           const value =
             typeof opts.transformValue === 'function'
               ? await opts.transformValue(args, result.value, { sessionId, spaceKey })
@@ -2600,6 +2706,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     'ffmpegEncoder', 'ffmpegPath', 'githubMirror', 'egoCliArgs', 'chromeArgs',
     'castFpsCap', 'screencastQuality', 'screencastMaxWidth', 'backstopIntervalMs',
     'idleTimeoutMin',
+    'tabIdleMin', 'memoryLimitMb', 'elementTimeoutSec', 'language',
     'toolProfile',
     'disableFrameRelay',
     'tuiAutoOpenPanel',
@@ -2684,6 +2791,14 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     get sessionScopedSpaces() { return resolveConfig(bridge.source() as RawConfig).sessionScopedSpaces },
   get toolProfile() { return resolveConfig(bridge.source() as RawConfig).toolProfile },
     get idleTimeoutMin() { return resolveConfig(bridge.source() as RawConfig).idleTimeoutMin },
+    // Read by every sweep and every tool call, so an edit applies at once.
+    get tabIdleMin() { return resolveConfig(bridge.source() as RawConfig).tabIdleMin },
+    get memoryLimitMb() { return resolveConfig(bridge.source() as RawConfig).memoryLimitMb },
+    get elementTimeoutSec() { return resolveConfig(bridge.source() as RawConfig).elementTimeoutSec },
+    get language() { return resolveConfig(bridge.source() as RawConfig).language },
+    tabActivity: new TabActivity(),
+    closedTabs: new ClosedTabs(),
+    keeperState: {},
     // Live getter: cast-server reads this on EVERY /api/ego/* request, so the
     // settings card toggle takes effect without a host restart.
     get disableFrameRelay() { return resolveConfig(bridge.source() as RawConfig).disableFrameRelay },
@@ -2700,6 +2815,7 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     // the setting takes effect without re-registering the section.
     get rulesPrompt() { return resolveConfig(bridge.source() as RawConfig).rulesPrompt },
   }
+  bindLanguageSetting(() => cfg.language)
   const browserState = new BrowserStateStore()
   // Capture the optional host attachment store for inline screenshots. The
   // callback only runs on hosts that provide the service; TUI/headless hosts
@@ -2931,6 +3047,21 @@ export function apply(ctx: EgoContext, config: RawConfig = {}): void {
     timer.unref()
     return () => clearInterval(timer)
   }, 'ego-browser: idle reaper')
+  // Tab keeper (src/tab-keeper.ts): close unused tabs and hold the memory limit.
+  // Runs under the tool lock, one sweep at a time, and only when a setting asks
+  // for it. An external browser (EGO_LINUX_CDP_URL) is somebody else's: hands off.
+  ctx.effect?.(() => {
+    let busy = false
+    const timer = setInterval(() => {
+      if (busy || (cfg.tabIdleMin <= 0 && cfg.memoryLimitMb <= 0)) return
+      busy = true
+      void withEgoLock(() => runTabKeeper(ctx, cfg)).catch((error: unknown) => {
+        ctx.logger?.warn?.(`ego-browser: tab sweep failed: ${error instanceof Error ? error.message : String(error)}`)
+      }).finally(() => { busy = false })
+    }, KEEPER_INTERVAL_MS)
+    timer.unref()
+    return () => clearInterval(timer)
+  }, 'ego-browser: tab keeper')
   // #56: stop the resident --serve process when the plugin unmounts. The
   // browser itself is stopped by the teardown effect below; the resident is
   // only a stdio peer and must not outlive the plugin.
@@ -2992,6 +3123,7 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
             exitCode: { type: 'integer' },
             resident: { type: 'object', additionalProperties: true },
             rulesSummary: { type: 'string' },
+            limits: { type: 'object', additionalProperties: true },
             rulesPrompt: { type: 'object', additionalProperties: true },
             help: { type: 'string' },
           },
@@ -3025,7 +3157,8 @@ function registerEgoStatus(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool: T
               path: cfg.egoBin,
               exitCode: outcome.exitCode,
               resident: residentDiagnostics(cfg),
-              rulesSummary: STATUS_RULES_SUMMARY,
+              rulesSummary: pickText({ zh: STATUS_RULES_SUMMARY, en: STATUS_RULES_SUMMARY_EN }),
+              limits: { tabIdleMin: cfg.tabIdleMin, memoryLimitMb: cfg.memoryLimitMb, elementTimeoutSec: cfg.elementTimeoutSec, ...cfg.keeperState },
               rulesPrompt: {
                 enabled: cfg.rulesPrompt,
                 registered: rulesSectionRegistered,
@@ -3663,7 +3796,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
   reg(
     t({
       name: 'ego_click',
-      successHint: () => ACTION_SUCCESS_HINT,
+      successHint: actionSuccessHint,
       description:
         'Click an element in the current page. Target with a CSS selector, an xpath=.../loc=.../ref=N from an ego_snapshot (refs are backendNodeIds: valid while the DOM node lives, even after a newer snapshot of the same page), or viewport coordinates. On a timeout or missing target, re-snapshot and rebuild the locator; do not replay the same selector. For elements inside a cross-origin iframe use the snapshot ref (CSS selectors only search the main document). Set touch=true for touch-first H5/mobile pages that ignore mouse clicks; holdMs presses and holds at the same point (no movement, so it never drags). See ego_help discipline.',
       parameters: {
@@ -3724,7 +3857,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
   reg(
     t({
       name: 'ego_fill',
-      successHint: () => ACTION_SUCCESS_HINT,
+      successHint: actionSuccessHint,
       description:
         'Type text into an input field. Target with a CSS selector, xpath=..., loc=..., or ref=N from an ego_snapshot (refs are backendNodeIds: valid while the DOM node lives, even after a newer snapshot of the same page). On a timeout or missing target, re-snapshot instead of retrying the same selector. For inputs inside a cross-origin iframe use the snapshot ref (CSS selectors only search the main document).',
       parameters: {
@@ -4143,7 +4276,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
   reg(
     t({
       name: 'ego_key',
-      successHint: () => ACTION_SUCCESS_HINT,
+      successHint: actionSuccessHint,
       description:
         "Press a keyboard key or shortcut combination on the current page, e.g. 'Enter', 'Tab', 'Control+a', 'Escape', 'ArrowDown'. Useful for forms, shortcuts and navigation. Pass `text` to type a string of characters instead (keyboard.type).",
       parameters: {
@@ -4262,7 +4395,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
   reg(
     t({
       name: 'ego_select',
-      successHint: () => ACTION_SUCCESS_HINT,
+      successHint: actionSuccessHint,
       description:
         'Choose an option in a <select> dropdown by value, label, or index (a single value or an array for multi-select).',
       parameters: {
@@ -4448,7 +4581,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
   reg(
     t({
       name: 'ego_check',
-      successHint: () => ACTION_SUCCESS_HINT,
+      successHint: actionSuccessHint,
       description:
         'Check (tick) or uncheck a checkbox/radio element. Does nothing if already in the desired state.',
       parameters: {
@@ -4915,14 +5048,18 @@ function registerHelpAndDoctor(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (too
           : undefined
         if (entry !== undefined) {
           const text = isEgoHelpVisible(q, env)
-            ? entry.text
-            : `${entry.text}\n\n（当前平台不可用：该主题仅在 macOS / Windows 提供）`
+            ? egoHelpText(q)
+            : egoHelpText(q) + pickText({
+                zh: '\n\n（当前平台不可用：该主题仅在 macOS / Windows 提供）',
+                en: '\n\n(Not available on this platform: this topic exists on macOS and Windows only.)',
+              })
           return { ok: true, topic: q, text }
         }
         const available = Object.keys(EGO_HELP_DOCS).filter((name) => isEgoHelpVisible(name, env))
         const text = q
-          ? `未找到 topic "${q}"。可用: ${available.filter((name) => name !== 'overview').join(', ')}\n\noverview: ${EGO_HELP_DOCS.overview!.text}`
-          : EGO_HELP_DOCS.overview!.text
+          ? pickText({ zh: `未找到 topic "${q}"。可用: `, en: `No topic "${q}". Available: ` }) +
+            `${available.filter((name) => name !== 'overview').join(', ')}\n\noverview: ${egoHelpText('overview')}`
+          : egoHelpText('overview')
         return { ok: true, topic: q || 'overview', text }
       },
       presentCall: (args: unknown) => ({ card: 'generic', title: toolCallTitle('ego_help', args), kind: 'other', rawInput: null }),

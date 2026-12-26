@@ -1,7 +1,7 @@
 /**
  * Grouped settings drawer (settings.section form).
  *
- * The flat 23-field form was hard to scan; the settings page now shows six
+ * The flat 23-field form was hard to scan; the settings page now shows seven
  * category cards and opens each category in a right-side drawer. These tests
  * pin the source-level invariants that are easy to lose:
  *  - every ResolvedConfig key is reachable in exactly one group and has a
@@ -49,7 +49,7 @@ describe('settings groups cover the whole schema', () => {
   it('every prefs key is in exactly one group', () => {
     const prefs = prefKeys()
     const keys = groupKeys()
-    expect(prefs.length).toBe(31)
+    expect(prefs.length).toBe(35)
     expect(keys.slice().sort()).toEqual(prefs.slice().sort())
     expect(new Set(keys).size).toBe(keys.length)
   })
@@ -60,12 +60,12 @@ describe('settings groups cover the whole schema', () => {
     }
   })
 
-  it('defines six top-level groups, each with a title and description label', () => {
+  it('defines seven top-level groups, each with a title and description label', () => {
     const groups = between('var SETTINGS_GROUPS = [', '\n\t\tfunction settingsGroupKeys', client)
     expect([...groups.matchAll(/id: '[a-z]+'/g)].map((m) => m[0])).toEqual([
-      "id: 'browser'", "id: 'session'", "id: 'lifecycle'", "id: 'capture'", "id: 'viewport'", "id: 'data'",
+      "id: 'general'", "id: 'browser'", "id: 'session'", "id: 'lifecycle'", "id: 'capture'", "id: 'viewport'", "id: 'data'",
     ])
-    for (const id of ['browser', 'session', 'lifecycle', 'capture', 'viewport', 'data']) {
+    for (const id of ['general', 'browser', 'session', 'lifecycle', 'capture', 'viewport', 'data']) {
       // zh + en dictionaries both define cat<Name> and cat<Name>Desc
       const cap = id[0]!.toUpperCase() + id.slice(1)
       expect(client.match(new RegExp(`cat${cap}: '`, 'g'))?.length, `cat${cap}`).toBe(2)

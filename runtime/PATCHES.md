@@ -60,3 +60,16 @@
 form (`**/api/stories`) never matched — every glob wait timed out even though
 the events were present in the buffer. Exact URLs still work as before; strings
 containing `*` now go through the same `globToRegExp` helper as `waitForURL`.
+
+## 2026-12-26: a click checks that it will arrive, a double click is two presses
+
+`runtime/ego-browser/dist/out/index.js`:
+
+- New `CLICKABLE_CHECK` (runs in the page) and `resolveClickPoint()`. `click()` uses them for a
+  selector or ref: it takes a free point of the element when the middle is covered, waits up to
+  2 seconds for a cover to go away, and throws `NOT_CLICKABLE: nothing was clicked, ...` when there
+  is none. Shadow roots, labels of hidden checkboxes, icons inside a button and same-origin frames
+  count as the element. If the check itself fails, the click runs as before. `options.force` skips it.
+- `click()` and `dblclick()` return the point; `page.clickPoint` exposes it for touch and hold.
+- `click()` with `clickCount: n` sends n presses counted 1 to n. One press with `clickCount: 2`
+  gave the page a single `click` event.

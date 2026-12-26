@@ -13,6 +13,8 @@
  * when it is false; otherwise observe first.
  */
 
+import { pickText } from './language.ts'
+
 export type EgoFailureCode =
   | 'TIMEOUT'
   | 'LOCATOR_NOT_FOUND'
@@ -22,6 +24,8 @@ export type EgoFailureCode =
   | 'USER_CONTROLLING'
   | 'SPACE_STALE'
   | 'STALE_REF'
+  | 'NOT_CLICKABLE'
+  | 'TAB_CLOSED'
   | 'BROWSER_DOWN'
   | 'NO_PAYLOAD'
   | 'INVALID_ARGS'
@@ -62,10 +66,48 @@ const PRE_ACTION_CODES = new Set<EgoFailureCode>([
   'BROWSER_DOWN',
   'SPACE_STALE',
   'STALE_REF',
+  'NOT_CLICKABLE',
+  'TAB_CLOSED',
   'USER_CONTROLLING',
 ])
 
+const HINTS_EN: Record<EgoFailureCode, string> = {
+  TIMEOUT:
+    'The action timed out. Look at the current state with ego_page_info or ego_snapshot first; do not repeat the same action unchanged.',
+  LOCATOR_NOT_FOUND:
+    'Target not found. Take a new ego_snapshot for a current ref or locate it another way; do not retry the old selector or ref. If it only appears later, wait with ego_wait_for_selector.',
+  NAVIGATION_FAILED:
+    'Navigation failed. Check the URL and the network; confirm the current page with ego_page_info before the next step.',
+  DIALOG_BLOCKING:
+    'The page has an open dialog. Accept or dismiss it with ego_dialog, then go on.',
+  CAPTCHA:
+    'The page shows a human verification. Let the user complete it in the ego browser or wait with ego_wait_for_human; do not try to get around it.',
+  USER_CONTROLLING:
+    'The user has taken over the browser. Stop and ask the user; do not take over or retry.',
+  SPACE_STALE:
+    'The task space is gone. The plugin falls back to the space name and retries; if it still fails, open it again with ego_space_open.',
+  STALE_REF:
+    'The ref is no longer valid: its node was rebuilt or replaced, or the document navigated. If the error names a new ref, use that one; otherwise take a new ego_snapshot first. Never reuse the old ref.',
+  NOT_CLICKABLE:
+    'Nothing was clicked. Covered: close or accept the element the message names (or click that one), then try again. Disabled: fill in or choose what it waits for. Not visible: open the menu or section it belongs to. Pass force:true only when the click should land on whatever is on top.',
+  TAB_CLOSED:
+    'Open the address again with ego_navigate and go on from there. Nothing that was typed or playing was lost: such tabs are kept.',
+  BROWSER_DOWN:
+    'The browser is not available. Run ego_doctor, wait for the cold start or restart it, then try again. With an external runtime (a bridge to the official ego lite), first check that the CLI path is right and ego lite is running.',
+  NO_PAYLOAD:
+    'The script returned no result. Confirm the page state with ego_page_info, then retry.',
+  INVALID_ARGS:
+    'Invalid arguments. Correct them as the message says; do not send them unchanged.',
+  SCRIPT_ERROR:
+    'The script failed. Check the expression or selector syntax (SyntaxError / ReferenceError / TypeError); the same expression will fail again, so correct it first.',
+  UNKNOWN:
+    'Observe before you decide: look at the current state with ego_page_info or ego_snapshot, do not repeat the same action.',
+}
+
 const HINTS: Record<EgoFailureCode, string> = {
+  // No Chinese text yet for the codes added with the English hints.
+  NOT_CLICKABLE: HINTS_EN.NOT_CLICKABLE,
+  TAB_CLOSED: HINTS_EN.TAB_CLOSED,
   TIMEOUT:
     '动作用时超时：先 ego_page_info / ego_snapshot 看当前状态，不要原样重试同一动作。',
   LOCATOR_NOT_FOUND:
@@ -103,6 +145,8 @@ const RETRY: Record<EgoFailureCode, EgoRetry> = {
   USER_CONTROLLING: 'never',
   SPACE_STALE: 'retry',
   STALE_REF: 'reobserve',
+  NOT_CLICKABLE: 'reobserve',
+  TAB_CLOSED: 'reobserve',
   BROWSER_DOWN: 'retry',
   NO_PAYLOAD: 'retry',
   INVALID_ARGS: 'never',
@@ -120,7 +164,12 @@ const RETRY: Record<EgoFailureCode, EgoRetry> = {
 export function classifyEgoFailure(tool: string, error: string): EgoFailure {
   const message = error.trim()
   let code: EgoFailureCode = 'UNKNOWN'
-  if (/user is controlling|user-owned|not assigned to an agent|ownership/i.test(message)) {
+  // Our own markers come first: they quote page text, which may contain any of the words below.
+  if (/(^|\s)NOT_CLICKABLE: /.test(message)) {
+    code = 'NOT_CLICKABLE'
+  } else if (/^TAB_CLOSED: /.test(message)) {
+    code = 'TAB_CLOSED'
+  } else if (/user is controlling|user-owned|not assigned to an agent|ownership/i.test(message)) {
     code = 'USER_CONTROLLING'
   } else if (/stale snapshot|STALE_REF/i.test(message)) {
     code = 'STALE_REF'
@@ -171,7 +220,7 @@ export function classifyEgoFailure(tool: string, error: string): EgoFailure {
     code = 'NO_PAYLOAD'
   }
   const actionSent = ACTION_TOOLS.has(tool) && !PRE_ACTION_CODES.has(code)
-  return { code, actionSent, retry: RETRY[code], hint: HINTS[code] }
+  return { code, actionSent, retry: RETRY[code], hint: pickText({ zh: HINTS, en: HINTS_EN })[code] }
 }
 
 /** The canonical failure value a tool returns (never thrown by design). */

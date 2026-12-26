@@ -3058,14 +3058,103 @@ let currentMousePoint = { x: 0, y: 0, sessionId: undefined };
  *
  * @typedef {string | [number, number] | {x:number,y:number} | {selector:string,x?:number,y?:number}} MouseTarget
  */
+/** How long a click waits for a cover (loading layer, closing dialog) to go away. */
+const CLICKABLE_WAIT_MS = 2000;
+/**
+ * Runs in the page with the element as `this`: would a click on it arrive?
+ * Tries the middle first, then other points of the element, so a button half
+ * under a sticky header is still clicked. Returns the free point as an offset
+ * from the middle, or why there is none.
+ */
+const CLICKABLE_CHECK = `function () {
+  const el = this, doc = el.ownerDocument, win = doc.defaultView;
+  const name = (node) => {
+    let out = node.tagName ? node.tagName.toLowerCase() : 'text';
+    if (node.id) out += '#' + node.id;
+    if (typeof node.className === 'string') out += node.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2).map((c) => '.' + c).join('');
+    const text = ((node.getAttribute && node.getAttribute('aria-label')) || node.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
+    return '<' + out + '>' + (text ? ' "' + text + '"' : '');
+  };
+  const up = (node) => node.assignedSlot || node.parentNode || node.host || null;
+  const inside = (node, box) => { for (let n = node; n; n = up(n)) if (n === box) return true; return false; };
+  if (!el.getClientRects || el.nodeType !== 1) return { ok: true };
+  const control = el.closest('button,a[href],label,summary,[role=button],[role=link],[role=menuitem],[role=tab],[role=option],[role=checkbox],[role=radio],[role=switch]') || el;
+  if (control.matches(':disabled') || el.matches(':disabled')) return { ok: false, why: 'is disabled', target: name(el) };
+  const rects = [...el.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+  if (rects.length === 0 || win.getComputedStyle(el).visibility !== 'visible') return { ok: false, why: 'is on the page but not visible', target: name(el) };
+  const box = el.getBoundingClientRect(), cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+  const at = (x, y) => {
+    let hit = doc.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot) { const deeper = hit.shadowRoot.elementFromPoint(x, y); if (!deeper || deeper === hit) break; hit = deeper; }
+    return hit;
+  };
+  const lands = (hit) => {
+    if (inside(hit, el) || inside(hit, control)) return true;
+    const label = hit.closest && hit.closest('label');
+    if (label && label.control && inside(label.control, control)) return true;
+    return hit !== doc.body && hit !== doc.documentElement && inside(el, hit);
+  };
+  const aroundFrame = (x, y) => {
+    try {
+      for (let w = win; w.frameElement; w = w.parent) {
+        const frame = w.frameElement, r = frame.getBoundingClientRect();
+        x += r.left + frame.clientLeft; y += r.top + frame.clientTop;
+        const hit = frame.ownerDocument.elementFromPoint(x, y);
+        if (hit && hit !== frame && !inside(frame, hit) && !hit.shadowRoot) return hit;
+      }
+    } catch (e) {}
+    return null;
+  };
+  const points = [[cx, cy]];
+  for (const r of rects.slice(0, 4)) points.push([r.left + r.width / 2, r.top + r.height / 2]);
+  for (const fx of [0.2, 0.5, 0.8]) for (const fy of [0.2, 0.8]) points.push([box.left + box.width * fx, box.top + box.height * fy]);
+  let cover = null, seen = 0;
+  for (const [x, y] of points) {
+    if (x < 0 || y < 0 || x >= win.innerWidth || y >= win.innerHeight) continue;
+    const hit = at(x, y);
+    if (!hit) continue;
+    seen += 1;
+    const outer = lands(hit) ? aroundFrame(x, y) : hit;
+    if (!outer) return { ok: true, dx: x - cx, dy: y - cy };
+    cover = cover || outer;
+  }
+  if (seen === 0) return { ok: true };
+  return { ok: false, why: 'is covered by ' + name(cover), target: name(el) };
+}`;
+/** The point a click on an element should use; waits for a cover to go away, then says what is in the way. */
+async function resolveClickPoint(target, timeout = undefined) {
+    const selector = typeof target === "string" ? target
+        : target && !Array.isArray(target) && typeof target === "object" && target.selector && target.x === undefined && target.y === undefined ? target.selector : null;
+    if (!selector)
+        return resolveMouseTarget(target, timeout);
+    const deadline = state.now() + Math.min(timeout ?? state.defaultTimeout, CLICKABLE_WAIT_MS);
+    let point = await resolveMouseTarget(selector, timeout);
+    while (true) {
+        let check;
+        try {
+            const { result } = await resolveAndCall(selector, CLICKABLE_CHECK);
+            check = result.result?.value;
+        }
+        catch {
+            return point; // The check must never stop a click that worked without it.
+        }
+        if (!check || check.ok !== false) {
+            return check?.dx || check?.dy ? { ...point, x: point.x + check.dx, y: point.y + check.dy } : point;
+        }
+        if (state.now() >= deadline)
+            throw new Error(`NOT_CLICKABLE: nothing was clicked, ${check.target} ${check.why}`);
+        await state.sleep(150);
+        point = await resolveMouseTarget(selector, timeout);
+    }
+}
 /**
  * Click a mouse target.
  * @param {MouseTarget} target CSS selector, @ref, viewport point, or selector-relative point.
- * @param {{button?: "left"|"middle"|"right", clickCount?: number, label?: string}} [options]
- * @returns {Promise<void>}
+ * @param {{button?: "left"|"middle"|"right", clickCount?: number, label?: string, force?: boolean}} [options] force clicks even when something covers the element.
+ * @returns {Promise<{x: number, y: number}>} The point that was clicked.
  */
 async function click(target, options = {}) {
-    const point = await resolveMouseTarget(target, options.timeout);
+    const point = options.force ? await resolveMouseTarget(target, options.timeout) : await resolveClickPoint(target, options.timeout);
     rememberMousePoint(point);
     const button = options.button || "left";
     const buttons = pressedButtons(button);
@@ -3078,18 +3167,22 @@ async function click(target, options = {}) {
             button: "none",
             buttons: 0,
         });
-        await inputEventDelay$1();
-        await dispatchMouse(point, "mousePressed", {
-            button,
-            buttons,
-            clickCount,
-        });
-        await inputEventDelay$1();
-        await dispatchMouse(point, "mouseReleased", {
-            button,
-            buttons: 0,
-            clickCount,
-        });
+        // A double click is two presses counted 1 and 2; one press marked 2 reaches
+        // the page as a single click.
+        for (let count = 1; count <= clickCount; count += 1) {
+            await inputEventDelay$1();
+            await dispatchMouse(point, "mousePressed", {
+                button,
+                buttons,
+                clickCount: count,
+            });
+            await inputEventDelay$1();
+            await dispatchMouse(point, "mouseReleased", {
+                button,
+                buttons: 0,
+                clickCount: count,
+            });
+        }
     }
     catch (error) {
         if (!isInputDispatchTimeout(error))
@@ -3099,15 +3192,16 @@ async function click(target, options = {}) {
     const completed = await finishClickProbe(point, probeId, clickCount);
     if (dispatchError && !completed)
         throw dispatchError;
+    return { x: point.x, y: point.y };
 }
 /**
  * Double-click a mouse target.
  * @param {MouseTarget} target CSS selector, @ref, viewport point, or selector-relative point.
  * @param {{button?: "left"|"middle"|"right", label?: string}} [options]
- * @returns {Promise<void>}
+ * @returns {Promise<{x: number, y: number}>} The point that was clicked.
  */
 async function dblclick(target, options = {}) {
-    await click(target, { ...options, clickCount: 2 });
+    return click(target, { ...options, clickCount: 2 });
 }
 /**
  * Move the mouse over a target without pressing a button.
@@ -5765,6 +5859,7 @@ function createPageFacade() {
         snapshot: snapshot,
         snapshotRaw: snapshotRaw,
         elementCenter: elementCenter,
+        clickPoint: resolveClickPoint,
         drainEvents: drainEvents,
         screencast: {
             start: startScreencast,

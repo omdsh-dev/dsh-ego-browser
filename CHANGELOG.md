@@ -2,6 +2,22 @@
 
 所有对用户可见的变更集中在各版本号下。格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本语义遵循 [SemVer](http://semver.org/)。
 
+## [Unreleased]
+
+### Added
+- **Language setting** (`language`: `auto` / `en` / `zh`): settings page, watch panel and the texts agents read (failure hints, rules, `ego_help`, diff summaries). The agent texts exist in English now; with `auto` a Chinese system keeps the Chinese ones.
+- **Close unused tabs** (`tabIdleMin`, default off) and **memory limit** (`memoryLimitMb`, default off): see README. Tabs with typed text, ticked boxes or playing media and tabs a person opened or took over are kept. An agent coming back to a closed tab gets `TAB_CLOSED` with the address. With `tabIdleMin` set, the runtime's sweep of whole task spaces after 30 minutes, which does not look at the tabs, is off.
+- **`elementTimeoutSec`** (default 10): how long the element tools wait for a missing element.
+- `ego_click` has `force`; `ego_status` reports `limits`.
+
+### Fixed
+- **A click on a covered, disabled or invisible element reported success although nothing happened.** The runtime now checks in the page that the click arrives, uses a free part of the element when the middle is covered, waits up to 2 seconds for a layer to go away, and otherwise answers `NOT_CLICKABLE` with the element in the way.
+- **A double click reached the page as one click** (one press with `clickCount: 2`); it is two presses now.
+- `ego_click` looked the element up twice, so a click that removes its own button could end in `LOCATOR_NOT_FOUND` after it had worked.
+
+### Tests
+- `tests/language.test.ts`, `tests/tab-keeper.test.ts`, and `tests/click-keeper-e2e.test.ts`, which runs the registered tools against a real browser with a home folder of its own (skipped without a browser or display; `EGO_LINUX_HEADLESS=1` runs it anywhere).
+
 ## [0.18.0] - 2026-12-24 — 适配 DSH 0.4.0-alpha.1；`toolProfile:auto` 按会话生效；macOS 原生 DPR；DS Bot 铺满
 
 ### 修复

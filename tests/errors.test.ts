@@ -2,6 +2,12 @@ import { describe, it, expect } from 'vitest'
 import { classifyEgoFailure, failureValue } from '../src/errors.ts'
 
 describe('classifyEgoFailure', () => {
+  it('knows a refused click, whatever the text of the page says', () => {
+    const failure = classifyEgoFailure('ego_click', 'Error: NOT_CLICKABLE: nothing was clicked, <a> "Next" is covered by <div#d> "Request timed out, element not found"')
+    expect(failure).toMatchObject({ code: 'NOT_CLICKABLE', actionSent: false, retry: 'reobserve' })
+    expect(failure.hint).toContain('force:true')
+  })
+
   it('treats user control as a hard stop that must not be retried', () => {
     const failure = classifyEgoFailure('ego_click', 'user is controlling this task space')
     expect(failure.code).toBe('USER_CONTROLLING')

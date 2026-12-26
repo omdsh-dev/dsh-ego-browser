@@ -22,6 +22,7 @@ export type EgoFailureCode =
   | 'USER_CONTROLLING'
   | 'SPACE_STALE'
   | 'STALE_REF'
+  | 'NOT_CLICKABLE'
   | 'BROWSER_DOWN'
   | 'NO_PAYLOAD'
   | 'INVALID_ARGS'
@@ -62,10 +63,13 @@ const PRE_ACTION_CODES = new Set<EgoFailureCode>([
   'BROWSER_DOWN',
   'SPACE_STALE',
   'STALE_REF',
+  'NOT_CLICKABLE',
   'USER_CONTROLLING',
 ])
 
 const HINTS: Record<EgoFailureCode, string> = {
+  NOT_CLICKABLE:
+    'Nothing was clicked. Covered: close or accept the element the message names (or click that one), then try again. Disabled: fill in or choose what it waits for. Not visible: open the menu or section it belongs to. Pass force:true only when the click should land on whatever is on top.',
   TIMEOUT:
     '动作用时超时：先 ego_page_info / ego_snapshot 看当前状态，不要原样重试同一动作。',
   LOCATOR_NOT_FOUND:
@@ -103,6 +107,7 @@ const RETRY: Record<EgoFailureCode, EgoRetry> = {
   USER_CONTROLLING: 'never',
   SPACE_STALE: 'retry',
   STALE_REF: 'reobserve',
+  NOT_CLICKABLE: 'reobserve',
   BROWSER_DOWN: 'retry',
   NO_PAYLOAD: 'retry',
   INVALID_ARGS: 'never',
@@ -120,7 +125,10 @@ const RETRY: Record<EgoFailureCode, EgoRetry> = {
 export function classifyEgoFailure(tool: string, error: string): EgoFailure {
   const message = error.trim()
   let code: EgoFailureCode = 'UNKNOWN'
-  if (/user is controlling|user-owned|not assigned to an agent|ownership/i.test(message)) {
+  // Our own marker comes first: it quotes page text, which may contain any of the words below.
+  if (/(^|\s)NOT_CLICKABLE: /.test(message)) {
+    code = 'NOT_CLICKABLE'
+  } else if (/user is controlling|user-owned|not assigned to an agent|ownership/i.test(message)) {
     code = 'USER_CONTROLLING'
   } else if (/stale snapshot|STALE_REF/i.test(message)) {
     code = 'STALE_REF'

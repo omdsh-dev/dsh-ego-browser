@@ -2098,6 +2098,7 @@ export const clickScript = (opts: {
   double?: boolean
   touch?: boolean
   holdMs?: number
+  force?: boolean
   space: string | number
 }): string => {
   const sel = opts.selector ?? ''
@@ -2115,9 +2116,12 @@ export const clickScript = (opts: {
     throw new Error('ego_click: holdMs must be a number between 0 and 5000')
   }
   const taps = dbl ? 2 : 1
+  const force = opts.force === true
+  // clickPoint waits for the element and makes sure a click on it arrives; an
+  // external runtime without it keeps the plain middle of the element.
   const point =
     sel !== ''
-      ? `await page.elementCenter(${j(sel)})`
+      ? `await (${force ? '' : 'page.clickPoint ?? '}page.elementCenter)(${j(sel)})`
       : `{ x: ${x}, y: ${y} }`
   const betweenTaps = taps > 1 ? `  await new Promise(r => setTimeout(r, 120))\n` : ''
   const pageInfo =
@@ -2154,17 +2158,14 @@ export const clickScript = (opts: {
     )
   }
 
-  const labelOpt =
-    (opts.label ?? '') !== '' ? `{ label: ${j(opts.label ?? '')} }` : ''
+  const clickOpts = { ...((opts.label ?? '') !== '' ? { label: opts.label } : {}), ...(force ? { force: true } : {}) }
+  const optsArg = Object.keys(clickOpts).length > 0 ? j(clickOpts) : ''
+  // The click itself reports where it landed: the element may be gone afterwards.
   const action =
     sel !== ''
-      ? dbl
-        ? `await page.locator(${j(sel)}).dblclick(${labelOpt})`
-        : `await page.locator(${j(sel)}).click(${labelOpt})`
-      : dbl
-        ? `await page.mouse.dblclick(${x}, ${y})`
-        : `await page.mouse.click(${x}, ${y})`
-  return `${useSpace(opts.space)}${ensureRealTab()}const __p = ${point}\n${action}\n${pageInfo}`
+      ? `const __p = (await page.locator(${j(sel)}).${dbl ? 'dblclick' : 'click'}(${optsArg})) ?? (await page.elementCenter(${j(sel)}).catch(() => null))`
+      : `const __p = ${point}\nawait page.mouse.${dbl ? 'dblclick' : 'click'}(${x}, ${y})`
+  return `${useSpace(opts.space)}${ensureRealTab()}${action}\n${pageInfo}`
 }
 
 
@@ -3699,6 +3700,11 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
           description:
             'Press and hold for this many milliseconds (0-5000, default 0) at the same point, then release. No pointer movement is emitted; use ego_drag for dragging.',
         },
+        force: {
+          type: 'boolean',
+          description:
+            'Click even when another element covers the target (default false: such a click is refused with NOT_CLICKABLE and names what is in the way).',
+        },
         space: spaceParam,
       },
       buildScript: (args) =>
@@ -3710,6 +3716,7 @@ function registerActionTools(ctx: EgoContext, cfg: EgoRuntimeConfig, reg: (tool:
           double: bool(args.double, false),
           touch: bool(args.touch, false),
           holdMs: num(args.holdMs, 0),
+          force: bool(args.force, false),
           space: str(args.space, cfg.defaultSpace),
         }),
     }),

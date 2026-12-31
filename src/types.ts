@@ -138,6 +138,15 @@ export interface SettingsService {
   update?(namespace: string, patch: Record<string, unknown>): Promise<void>
 }
 
+/** Blocking question service shared with DSH's native ask_user_question tool. */
+export interface UserQuestionsServiceLike {
+  ask(request: {
+    agent: unknown
+    signal: AbortSignal
+    questions: { id: string; question: string; options: { label: string }[] }[]
+  }): Promise<{ answers: readonly { id: string; selected: readonly string[] }[] }>
+}
+
 /** Host context shape the plugin consumes (structural; not imported from cordis). */
 export interface EgoContext {
   tuiStatus?: TuiStatusService
@@ -153,6 +162,7 @@ export interface EgoContext {
   inject?(services: readonly string[], fn: (sctx: EgoContext) => void): void
   on?(event: string, fn: (...args: unknown[]) => unknown): () => void
   settings?: SettingsService
+  userQuestions?: UserQuestionsServiceLike
   fiber?: { state?: number }
 }
 

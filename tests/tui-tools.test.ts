@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { apply, renderScreenshot } from '../src/index.ts'
-import type { EgoContext, SpawnSpec, ToolExec } from '../src/types.ts'
+import type { EgoContext, SpawnSpec, ToolExec, UserQuestionsServiceLike } from '../src/types.ts'
 
 vi.mock('../src/ffmpeg-installation.ts', () => ({
   getSharedFfmpegInstallationManager: () => ({ check: async () => ({}) }),
@@ -22,6 +22,7 @@ function bench(options: {
   services?: boolean
   config?: Record<string, unknown>
   attachments?: { saveImage(input: { data: Uint8Array; mediaType: string }): Promise<unknown> }
+  userQuestions?: UserQuestionsServiceLike
 } = {}) {
   const tools = new Map<string, RegisteredTool>(), cleanup: (() => void)[] = []
   const setField = vi.fn((_key: string, _text: string, _options: unknown) => () => {})
@@ -41,21 +42,119 @@ function bench(options: {
     inject: (names: readonly string[], callback: (ctx: unknown) => void) => {
       if (options.services === false) return
       const service = names[0] === 'tuiStatus' ? { tuiStatus: { setField } }
-        : names[0] === 'tuiToast' ? { tuiToast: { show } } : undefined
+        : names[0] === 'tuiToast' ? { tuiToast: { show } }
+        : names[0] === 'userQuestions' && options.userQuestions ? { userQuestions: options.userQuestions } : undefined
       if (service) callback({ ...service, effect: (factory: () => unknown) => {
         const dispose = factory(); if (typeof dispose === 'function') cleanup.push(dispose as () => void)
       } })
     },
   }
   apply(ctx as unknown as EgoContext, { chromePath: '/fake/chrome', idleTimeoutMin: options.idle ? 0.5 : 0, ...(options.config || {}) })
-  const exec = { signal: new AbortController().signal, callId: 'test', name: '', arguments: {} } as ToolExec
-  return { tools, spawn, setField, show,
+  const stop = new AbortController()
+  const agent = options.userQuestions ? { session: { id: 'session-egowait1' } } : undefined
+  const exec = { signal: stop.signal, callId: 'test', name: '', arguments: {}, agent } as ToolExec
+  return { tools, spawn, setField, show, stop,
     call: (name: string, args: Record<string, unknown> = {}) => tools.get(name)!.execute(args, exec),
     dispose: () => cleanup.reverse().forEach(fn => fn()) }
 }
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.mocked(readFile).mockReset() })
 
 describe('registered browser tools with TUI observers', () => {
+  it('reports that login still needs confirmation when the host has no question service', async () => {
+    const b = bench()
+    const result = await b.call('ego_wait_for_human', { reason: 'login' })
+    expect(result).toMatchObject({
+      needed: true,
+      resolved: false,
+      hint: expect.stringContaining('no interactive confirmation'),
+    })
+    expect(b.spawn).not.toHaveBeenCalled()
+    b.dispose()
+  })
+
+  it('ends a login wait early when the user selects the native confirmation', async () => {
+    const answer = Promise.withResolvers<Awaited<ReturnType<UserQuestionsServiceLike['ask']>>>()
+    const ask = vi.fn((_request: Parameters<UserQuestionsServiceLike['ask']>[0]) => answer.promise)
+    const b = bench({ userQuestions: { ask } })
+    const waiting = b.call('ego_wait_for_human', { reason: 'login' })
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+    const { questions: [question], signal } = ask.mock.calls[0]![0]
+    expect(question).toMatchObject({
+      question: expect.stringContaining('完成登录'),
+      options: [{ label: '已登录，继续' }],
+    })
+    answer.resolve({ answers: [{ id: question!.id, selected: [question!.options[0]!.label] }] })
+    await expect(waiting).resolves.toMatchObject({ resolved: true, confirmedBy: 'user' })
+    expect(signal.aborted).toBe(true)
+    expect(b.spawn).not.toHaveBeenCalled()
+    b.dispose()
+  })
+
+  it('still polls for login when given a post-login selector', async () => {
+    const b = bench()
+    await b.call('ego_wait_for_human', { reason: 'login', selector: '#account-menu' })
+    expect(b.spawn).toHaveBeenCalledOnce()
+    expect(b.spawn.mock.calls[0]![0].stdio.stdin.data).toContain('page.count("#account-menu")')
+    b.dispose()
+  })
+
+  it('stops polling when the user clicks Done', async () => {
+    const answer = Promise.withResolvers<Awaited<ReturnType<UserQuestionsServiceLike['ask']>>>()
+    const ask = vi.fn((_request: Parameters<UserQuestionsServiceLike['ask']>[0]) => answer.promise)
+    const b = bench({ userQuestions: { ask } })
+    b.spawn.mockImplementationOnce((spec) => ({
+      done: new Promise(resolve => spec.signal!.addEventListener('abort', () => resolve({ exitCode: 0, signal: null }), { once: true })),
+      collected: { stdout: reader(''), stderr: reader('') },
+    }))
+    const waiting = b.call('ego_wait_for_human', { reason: 'login', selector: '#account-menu' })
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+    const question = ask.mock.calls[0]![0].questions[0]!
+    answer.resolve({ answers: [{ id: question.id, selected: [question.options[0]!.label] }] })
+    await expect(waiting).resolves.toMatchObject({ resolved: true, confirmedBy: 'user' })
+    expect(b.spawn.mock.calls[0]![0].stdio.stdin.data).toContain('taskSpaces.useOrCreate("dsh-agent-egowait1")')
+    expect(b.spawn.mock.calls[0]![0].signal?.aborted).toBe(true)
+    b.dispose()
+  })
+
+  it('withdraws the native question when the page completes the wait', async () => {
+    const ask = vi.fn((_request: Parameters<UserQuestionsServiceLike['ask']>[0]) =>
+      new Promise<Awaited<ReturnType<UserQuestionsServiceLike['ask']>>>(() => {}))
+    const b = bench({ userQuestions: { ask } })
+    b.spawn.mockReturnValueOnce({
+      done: Promise.resolve({ exitCode: 0, signal: null }),
+      collected: { stdout: reader('@@DSH_RESULT@@{"ok":true,"resolved":true}'), stderr: reader('') },
+    })
+    await expect(b.call('ego_wait_for_human', { reason: 'login', selector: '#account-menu' }))
+      .resolves.toMatchObject({ resolved: true, confirmedBy: 'page' })
+    expect(ask.mock.calls[0]![0].signal.aborted).toBe(true)
+    b.dispose()
+  })
+
+  it('continues waiting after a skipped question and times out without confirmation', async () => {
+    vi.useFakeTimers()
+    const ask = vi.fn(async (_request: Parameters<UserQuestionsServiceLike['ask']>[0]) => ({ answers: [] }))
+    const b = bench({ userQuestions: { ask } })
+    const waiting = b.call('ego_wait_for_human', { reason: 'login', timeoutSec: 5 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ask.mock.calls[0]![0].signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await expect(waiting).resolves.toMatchObject({ resolved: false, waitedMs: 5_000 })
+    expect(ask.mock.calls[0]![0].signal.aborted).toBe(true)
+    b.dispose()
+  })
+
+  it('withdraws the question when the tool call is canceled', async () => {
+    const ask = vi.fn((_request: Parameters<UserQuestionsServiceLike['ask']>[0]) =>
+      new Promise<Awaited<ReturnType<UserQuestionsServiceLike['ask']>>>(() => {}))
+    const b = bench({ userQuestions: { ask } })
+    const waiting = b.call('ego_wait_for_human', { reason: 'login' })
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+    b.stop.abort()
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    expect(ask.mock.calls[0]![0].signal.aborted).toBe(true)
+    b.dispose()
+  })
+
   it('registers only the compact core set for toolProfile=lite', () => {
     const b = bench({ config: { toolProfile: 'lite' } })
     for (const name of ['ego_status', 'ego_help', 'ego_navigate', 'ego_snapshot', 'ego_click', 'ego_fill', 'ego_script', 'ego_tabs']) {

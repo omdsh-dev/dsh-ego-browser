@@ -27,6 +27,17 @@ describe('ego_click script codegen', () => {
     expect(script).not.toContain('setTimeout')
   })
 
+  it('reports the point the click used, without looking the element up a second time', () => {
+    const script = clickScript({ selector: '#gone-after-click', space: 's' })
+    expect(script).toContain('const __p = (await page.locator("#gone-after-click").click()) ?? (await page.elementCenter("#gone-after-click").catch(() => null))')
+    expect(compiles(clickScript({ selector: '#a', double: true, label: 'open', space: 's' }))).toBeNull()
+  })
+
+  it('passes force on, and skips the check for touch and hold as well', () => {
+    expect(clickScript({ selector: '#a', force: true, space: 's' })).toContain('.click({"force":true})')
+    expect(clickScript({ selector: '#a', force: true, touch: true, space: 's' })).toContain('await (page.elementCenter)("#a")')
+  })
+
   it('keeps the default coordinate mouse path unchanged', () => {
     const script = clickScript({ x: 10, y: 20, space: 's' })
     expect(compiles(script)).toBeNull()
@@ -37,7 +48,7 @@ describe('ego_click script codegen', () => {
   it('emits touchStart/touchEnd for touch=true and never a mouse move', () => {
     const script = clickScript({ selector: '#game', touch: true, space: 's' })
     expect(compiles(script)).toBeNull()
-    expect(script).toContain('await page.elementCenter("#game")')
+    expect(script).toContain('await (page.clickPoint ?? page.elementCenter)("#game")')
     expect(script).toContain("Input.dispatchTouchEvent")
     expect(script).toContain("type: 'touchStart'")
     expect(script).toContain("type: 'touchEnd'")
@@ -62,7 +73,7 @@ describe('ego_click script codegen', () => {
   it('holds a mouse press at the same point (move before down, never while down)', () => {
     const script = clickScript({ selector: '#hold', holdMs: 700, space: 's' })
     expect(compiles(script)).toBeNull()
-    expect(script).toContain('await page.elementCenter("#hold")')
+    expect(script).toContain('await (page.clickPoint ?? page.elementCenter)("#hold")')
     expect(script).toContain('await page.mouse.move(__p.x, __p.y)')
     expect(script).toContain('await page.mouse.down()')
     expect(script).toContain('setTimeout(r, 700)')

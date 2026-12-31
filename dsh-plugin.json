@@ -45,6 +45,36 @@
           "fields": [
             {
               "path": [
+                "language"
+              ],
+              "label": "Language",
+              "kind": "select",
+              "hint": "Settings, watch panel and the texts agents read. Automatic: the pages follow DSH, agents the system.",
+              "options": [
+                {
+                  "value": "auto",
+                  "label": "Automatic"
+                },
+                {
+                  "value": "en",
+                  "label": "English"
+                },
+                {
+                  "value": "zh",
+                  "label": "Chinese (中文)"
+                }
+              ],
+              "titles": {
+                "en": "Language",
+                "zh": "Language"
+              },
+              "hintTitles": {
+                "en": "Settings, watch panel and the texts agents read. Automatic: the pages follow DSH, agents the system.",
+                "zh": "Settings, watch panel and the texts agents read. Automatic: the pages follow DSH, agents the system."
+              }
+            },
+            {
+              "path": [
                 "isolateSpaces"
               ],
               "label": "Space isolation",
@@ -87,6 +117,54 @@
               "hintTitles": {
                 "en": "Full registers all ego_* tools; Lite registers a compact core set to reduce context.",
                 "zh": "Full 注册全部 ego_* 工具；Lite 只注册核心工具集；Auto 常驻 8 个核心工具、首次使用后自动补齐其余（空闲时工具定义 token 少约 71%）。"
+              }
+            },
+            {
+              "path": [
+                "tabIdleMin"
+              ],
+              "label": "Close unused tabs (minutes)",
+              "kind": "number",
+              "hint": "Close a tab after N minutes without use. Tabs with typed text or playing media are kept. 0: only whole conversations close after 30 minutes, as before.",
+              "titles": {
+                "en": "Close unused tabs (minutes)",
+                "zh": "Close unused tabs (minutes)"
+              },
+              "hintTitles": {
+                "en": "Close a tab after N minutes without use. Tabs with typed text or playing media are kept. 0: only whole conversations close after 30 minutes, as before.",
+                "zh": "Close a tab after N minutes without use. Tabs with typed text or playing media are kept. 0: only whole conversations close after 30 minutes, as before."
+              }
+            },
+            {
+              "path": [
+                "memoryLimitMb"
+              ],
+              "label": "Memory limit (MB)",
+              "kind": "number",
+              "hint": "Close the longest unused tabs when the browser is over this; 0 disables.",
+              "titles": {
+                "en": "Memory limit (MB)",
+                "zh": "Memory limit (MB)"
+              },
+              "hintTitles": {
+                "en": "Close the longest unused tabs when the browser is over this; 0 disables.",
+                "zh": "Close the longest unused tabs when the browser is over this; 0 disables."
+              }
+            },
+            {
+              "path": [
+                "elementTimeoutSec"
+              ],
+              "label": "Wait for a missing element (seconds)",
+              "kind": "number",
+              "hint": "How long click, fill and read wait for an element that is not there yet.",
+              "titles": {
+                "en": "Wait for a missing element (seconds)",
+                "zh": "Wait for a missing element (seconds)"
+              },
+              "hintTitles": {
+                "en": "How long click, fill and read wait for an element that is not there yet.",
+                "zh": "How long click, fill and read wait for an element that is not there yet."
               }
             },
             {

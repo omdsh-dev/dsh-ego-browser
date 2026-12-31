@@ -13,6 +13,8 @@
  * filled input reads as a change instead of a removed+added node.
  */
 
+import { pickText } from './language.ts'
+
 export interface SnapshotLine {
   indent: string
   /** Role + accessible name, without the `[...]` marks. */
@@ -119,8 +121,11 @@ export function diffSnapshots(previous: string, next: string): SnapshotDiff {
 
   const changed = added.length > 0 || removed.length > 0 || changedLines.length > 0
   const summary = changed
-    ? `页面有变化：新增 ${added.length} 行，移除 ${removed.length} 行，变化 ${changedLines.length} 处`
-    : '页面无变化'
+    ? pickText({
+        zh: `页面有变化：新增 ${added.length} 行，移除 ${removed.length} 行，变化 ${changedLines.length} 处`,
+        en: `the page changed: ${added.length} lines added, ${removed.length} removed, ${changedLines.length} changed`,
+      })
+    : pickText({ zh: '页面无变化', en: 'no change on the page' })
   return {
     changed,
     addedCount: added.length,
@@ -293,7 +298,10 @@ export class SnapshotCache {
         text,
         tries: opts.tries,
         snapshotId,
-        summary: '首次快照（无上一份基线），返回完整树；下一次 diff 才能比较',
+        summary: pickText({
+          zh: '首次快照（无上一份基线），返回完整树；下一次 diff 才能比较',
+          en: 'first snapshot (nothing to compare with yet), the full tree is returned; the next diff can compare',
+        }),
         note: diffNote(),
       }
     }
@@ -380,7 +388,10 @@ export class SnapshotCache {
 }
 
 function diffNote(): string {
-  return 'diff 只说明页面变化；要点击/输入，先重新 ego_snapshot 取完整树（ref/loc 才是可操作依据）。'
+  return pickText({
+    zh: 'diff 只说明页面变化；要点击/输入，先重新 ego_snapshot 取完整树（ref/loc 才是可操作依据）。',
+    en: 'A diff only shows what changed. To click or type, take a full ego_snapshot again: its ref/loc values are what you act on.',
+  })
 }
 
 export interface SnapshotContinuation {

@@ -155,6 +155,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				// earlier, so apply both edges through the listeners instead of
 				// only latching "off" on a disabled watch payload.
 				if (typeof value.relay === 'boolean') frameRelaySet(value.relay !== true)
+				if (typeof value.language === 'string') languageSet(value.language)
 				return value
 			}, function () { hostStatusInFlight = null; return null })
 			return hostStatusInFlight
@@ -278,7 +279,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			deviceScaleFactorHint: 'Device pixel ratio for the fixed viewport. 0 = the browser default. It changes what the page sees (DPR media queries, srcset), not the watch-panel sharpness.',
 			catBrowser: 'Browser', catBrowserDesc: 'Launch mode, binary path and extra arguments',
 			catSession: 'Sessions & tools', catSessionDesc: 'Space isolation, tool surface and prompt rules',
-			catLifecycle: 'Performance & recycling', catLifecycleDesc: 'Resident executor and idle recycling',
+			catLifecycle: 'Performance & recycling', catLifecycleDesc: 'Unused tabs, memory limit, idle stop, resident executor',
 			catCapture: 'Watch panel & quality', catCaptureDesc: 'Frame relay, capture backend and CDP / FFmpeg parameters',
 			catViewport: 'Page viewport', catViewportDesc: 'Fixed viewport size and device pixel ratio',
 			catData: 'Login & data', catDataDesc: 'Login import and tool-call trajectories',
@@ -290,6 +291,17 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			namespaceUnavailable: 'The ego-browser configuration channel is unavailable. Please retry later.',
 			retry: 'Retry',
 			expand: 'Show settings', collapse: 'Hide settings',
+			catGeneral: 'General', catGeneralDesc: 'Language of the pages and of the texts agents read',
+			language: 'Language',
+			languageHint: 'For these settings, the watch panel and the hints agents get from the tools. Automatic: the pages follow DSH, agents get the language of the system.',
+			languageAuto: 'Automatic', languageEn: 'English', languageZh: 'Chinese (中文)',
+			tabIdleMin: 'Close unused tabs (minutes)',
+			tabIdleMinHint: 'Close a tab nobody has used for this long. Kept: tabs with typed text or playing media, and tabs you opened in the panel or took over. An agent that comes back to a closed tab is told so. With 0 only the older rule stays: all tabs of a conversation close together after 30 minutes without use, whatever they hold.',
+			memoryLimitMb: 'Memory limit (MB)',
+			memoryLimitMbHint: 'Keep the agent browser below this (0 = off). Over the limit the tabs unused the longest close first. If that is not enough, the browser stops once no tool has used it for 5 minutes and starts again on demand; logins stay.',
+			elementTimeoutSec: 'Wait for a missing element (seconds)',
+			elementTimeoutSecHint: 'How long click, fill and read wait for something that is not on the page yet (default 10). With a lower value an agent learns sooner that it is wrong.',
+			mbUnit: 'MB', secUnit: 's',
 		}
 		var zh = {
 			title: 'ego-browser',
@@ -377,12 +389,52 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			namespaceUnavailable: 'ego-browser 配置通道不可用，请稍后重试。',
 			retry: '重试',
 			expand: '展开设置', collapse: '收起设置',
+			// Not translated yet: the English text is shown.
+			catGeneral: 'General', catGeneralDesc: 'Language of the pages and of the texts agents read',
+			language: 'Language',
+			languageHint: 'For these settings, the watch panel and the hints agents get from the tools. Automatic: the pages follow DSH, agents get the language of the system.',
+			languageAuto: 'Automatic', languageEn: 'English', languageZh: 'Chinese (中文)',
+			tabIdleMin: 'Close unused tabs (minutes)',
+			tabIdleMinHint: 'Close a tab nobody has used for this long. Kept: tabs with typed text or playing media, and tabs you opened in the panel or took over. An agent that comes back to a closed tab is told so. With 0 only the older rule stays: all tabs of a conversation close together after 30 minutes without use, whatever they hold.',
+			memoryLimitMb: 'Memory limit (MB)',
+			memoryLimitMbHint: 'Keep the agent browser below this (0 = off). Over the limit the tabs unused the longest close first. If that is not enough, the browser stops once no tool has used it for 5 minutes and starts again on demand; logins stay.',
+			elementTimeoutSec: 'Wait for a missing element (seconds)',
+			elementTimeoutSecHint: 'How long click, fill and read wait for something that is not on the page yet (default 10). With a lower value an agent learns sooner that it is wrong.',
+			mbUnit: 'MB', secUnit: 's',
 		}
 
 		// ── Watch panel locale ────────────────────────────────────────────
-		var _egoLocale = (function () {
-			try { var lang = navigator.language || ''; return lang.startsWith('zh') ? 'zh' : 'en' } catch { return 'en' }
+		// Setting `language`: 'en' / 'zh' force one language, 'auto' follows DSH (and the
+		// browser where DSH does not say). The host reports the setting with its status;
+		// it is remembered here so that the first paint after a reload is already right.
+		var LANGUAGE_MEMORY = 'dsh-ego-browser.language'
+		var languageSetting = (function () {
+			try { var saved = localStorage.getItem(LANGUAGE_MEMORY); return saved === 'en' || saved === 'zh' ? saved : 'auto' } catch (e) { return 'auto' }
 		})()
+		var languageListeners = []
+		var readHostLanguage = function () { return '' }
+		function languageSet(value) {
+			value = value === 'en' || value === 'zh' ? value : 'auto'
+			if (value === languageSetting) return
+			languageSetting = value
+			try { if (value === 'auto') localStorage.removeItem(LANGUAGE_MEMORY); else localStorage.setItem(LANGUAGE_MEMORY, value) } catch (e) {}
+			languageListeners.slice().forEach(function (cb) { try { cb() } catch (e) {} })
+		}
+		function languageSubscribe(cb) {
+			languageListeners.push(cb)
+			return function () { languageListeners = languageListeners.filter(function (x) { return x !== cb }) }
+		}
+		function egoLanguage() {
+			if (languageSetting !== 'auto') return languageSetting
+			var id = ''
+			try { id = readHostLanguage() || navigator.language || '' } catch (e) {}
+			return String(id).toLowerCase().startsWith('zh') ? 'zh' : 'en'
+		}
+		// With a forced language both dictionaries hold it, so every host slot that reads
+		// them follows without knowing about the setting.
+		function settingsDictionaries() {
+			return { zh: languageSetting === 'en' ? en : zh, en: languageSetting === 'zh' ? zh : en }
+		}
 		var watchEn = {
 			title: 'Agent Browser',
 			titleLive: 'Agent Browser · Live',
@@ -647,7 +699,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		}
 		var watchDict = { en: watchEn, zh: watchZh }
 		function wt(key, params = undefined) {
-			var dict = watchDict[_egoLocale] || watchEn
+			var dict = watchDict[egoLanguage()] || watchEn
 			var text = dict[key] || watchEn[key] || key
 			if (params) { for (var k in params) { text = text.replace(new RegExp('{' + k + '}', 'g'), String(params[k])) } }
 			return text
@@ -821,6 +873,8 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				rulesPrompt: flag(c.rulesPrompt, true),
 				tuiAutoOpenPanel: flag(c.tuiAutoOpenPanel, false),
 				idleTimeoutMin: String(c.idleTimeoutMin ?? 0),
+				language: c.language === 'en' || c.language === 'zh' ? c.language : 'auto',
+				tabIdleMin: String(c.tabIdleMin ?? 0), memoryLimitMb: String(c.memoryLimitMb ?? 0), elementTimeoutSec: String(c.elementTimeoutSec ?? 10),
 				disableFrameRelay: flag(c.disableFrameRelay, false),
 				residentExecutor: flag(c.residentExecutor, false),
 				residentIdleMin: String(c.residentIdleMin ?? 30),
@@ -886,6 +940,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				self.loaded = true
 				// Mirror the host switch so the watch panel reacts immediately.
 				frameRelaySet(config.disableFrameRelay)
+				languageSet(config.language)
 				self.staged.clear()
 				self.store.update(function (s) {
 					s.status = 'ready'
@@ -972,6 +1027,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 			var patch = {}
 			var NUMERIC_FIELDS = {
 				idleTimeoutMin: { min: 0, max: 1440, def: 0 },
+				tabIdleMin: { min: 0, max: 1440, def: 0 }, memoryLimitMb: { min: 0, max: 65536, def: 0 }, elementTimeoutSec: { min: 1, max: 60, def: 10 },
 				residentIdleMin: { min: 0, max: 1440, def: 30 },
 				cdpFps: { min: 5, max: 30, def: 20 }, cdpQuality: { min: 1, max: 100, def: 55 }, cdpMaxWidth: { min: 320, max: 1920, def: 1280 }, cdpBackstopIntervalMs: { min: 1000, max: 10000, def: 3000 }, ffmpegFps: { min: 5, max: 30, def: 20 }, ffmpegMaxWidth: { min: 320, max: 1920, def: 1280 }, ffmpegBitrateKbps: { min: 500, max: 20000, def: 4000 },
 				viewportWidth: { min: 0, max: 3840, def: 0 }, viewportHeight: { min: 0, max: 2160, def: 0 }, deviceScaleFactor: { min: 0, max: 4, def: 0 },
@@ -1016,6 +1072,7 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 				var ffmpegStatus = parsed.value.ffmpegStatus || self.store.getSnapshot().ffmpegStatus
 				// A saved switch applies to the live panel at once — no reload.
 				frameRelaySet(config.disableFrameRelay)
+				languageSet(config.language)
 				self.staged.clear()
 				self.store.update(function (s) {
 				s.applyState = { kind: 'saved' }
@@ -1231,22 +1288,26 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 
 		// ── Settings groups / drawer ──────────────────────────────────────
 		// Every ResolvedConfig key is owned by exactly one group below (the
-		// settings-section form renders all 31). The overview shows one card per
+		// settings-section form renders all 35). The overview shows one card per
 		// group; clicking a card opens that group in a right-side drawer. Nothing
 		// here changes how values are stored — `controller` still edits one shared
 		// draft and Save commits every staged field at once.
 		var SETTINGS_GROUPS = [
+			{
+				id: 'general', title: 'catGeneral', desc: 'catGeneralDesc',
+				sections: [{ keys: ['language'] }],
+			},
 			{
 				id: 'browser', title: 'catBrowser', desc: 'catBrowserDesc',
 				sections: [{ keys: ['headless', 'chromePath', 'useMockKeychain', 'chromeArgs', 'egoCliArgs'] }],
 			},
 			{
 				id: 'session', title: 'catSession', desc: 'catSessionDesc',
-				sections: [{ keys: ['isolateSpaces', 'sessionScopedSpaces', 'toolProfile', 'rulesPrompt', 'tuiAutoOpenPanel'] }],
+				sections: [{ keys: ['isolateSpaces', 'sessionScopedSpaces', 'toolProfile', 'elementTimeoutSec', 'rulesPrompt', 'tuiAutoOpenPanel'] }],
 			},
 			{
 				id: 'lifecycle', title: 'catLifecycle', desc: 'catLifecycleDesc',
-				sections: [{ keys: ['residentExecutor', 'residentIdleMin', 'idleTimeoutMin'] }],
+				sections: [{ keys: ['tabIdleMin', 'memoryLimitMb', 'idleTimeoutMin', 'residentExecutor', 'residentIdleMin'] }],
 			},
 			{
 				id: 'capture', title: 'catCapture', desc: 'catCaptureDesc',
@@ -1287,6 +1348,10 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 		//   bool    → string 'true'/'false' from options → controller.edit(boolean)
 		//   otherwise → text input
 		var SETTINGS_FIELDS = {
+			language: {
+				label: 'language', hint: 'languageHint',
+				options: [{ value: 'auto', labelKey: 'languageAuto' }, { value: 'en', labelKey: 'languageEn' }, { value: 'zh', labelKey: 'languageZh' }],
+			},
 			headless: { label: 'headless', hint: 'headlessHint', bool: true, options: boolOptions('headlessOff', 'headlessOn') },
 			chromePath: { label: 'chromePath', hint: 'chromePathHint', placeholder: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
 			useMockKeychain: { label: 'useMockKeychain', hint: 'useMockKeychainHint', bool: true, options: boolOptions('useMockKeychainOff', 'useMockKeychainOn') },
@@ -1304,6 +1369,9 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 
 			residentExecutor: { label: 'residentExecutor', hint: 'residentExecutorHint', bool: true, options: boolOptions('residentExecutorOff', 'residentExecutorOn') },
 			residentIdleMin: { label: 'residentIdleMin', hint: 'residentIdleMinHint', numeric: true, unit: 'minUnit', min: 0, max: 1440, step: 1 },
+			tabIdleMin: { label: 'tabIdleMin', hint: 'tabIdleMinHint', numeric: true, unit: 'minUnit', min: 0, max: 1440, step: 1 },
+			memoryLimitMb: { label: 'memoryLimitMb', hint: 'memoryLimitMbHint', numeric: true, unit: 'mbUnit', min: 0, max: 65536, step: 1 },
+			elementTimeoutSec: { label: 'elementTimeoutSec', hint: 'elementTimeoutSecHint', numeric: true, unit: 'secUnit', min: 1, max: 60, step: 1 },
 			idleTimeoutMin: { label: 'idleTimeoutMin', hint: 'idleTimeoutMinHint', numeric: true, unit: 'minUnit', min: 0, max: 1440, step: 1 },
 
 			disableFrameRelay: { label: 'disableFrameRelay', hint: 'disableFrameRelayHint', bool: true, options: boolOptions('disableFrameRelayOff', 'disableFrameRelayOn') },
@@ -2001,7 +2069,15 @@ const fetchEgo = function (path: string, init?: RequestInit) { return fetch(egoR
 
 		function apply(ctx) {
 			// ── Settings card: register locale + slot (always runs) ──────
-			ctx.effect(() => ctx.locale.register(SETTINGS_NS, { zh, en }), 'ego-browser: settings dictionaries')
+			if (typeof ctx.locale.getLocale === 'function') readHostLanguage = function () { return ctx.locale.getLocale().active }
+			ctx.effect(() => {
+				var dispose = ctx.locale.register(SETTINGS_NS, settingsDictionaries())
+				var off = languageSubscribe(function () {
+					if (typeof dispose === 'function') dispose()
+					dispose = ctx.locale.register(SETTINGS_NS, settingsDictionaries())
+				})
+				return function () { off(); if (typeof dispose === 'function') dispose() }
+			}, 'ego-browser: settings dictionaries')
 			// Inject the settings-card stylesheet once (idempotent — guarded by
 			// a data attribute so HMR / repeated apply() calls don't duplicate).
 			ctx.effect(() => {

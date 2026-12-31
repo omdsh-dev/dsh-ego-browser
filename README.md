@@ -302,6 +302,17 @@ dsh plugin --profile <profile> add ./dsh-ego-browser-0.18.0.tgz
 
 **手动释放**：在观察窗打开「⋯」，选择「释放浏览器」后再点一次确认，停止后台浏览器（`POST /api/ego/release`，与空闲回收是同一条停止路径；本来就没在运行时返回 `{"ok":true,"stopped":false}`），下次 `ego_*` 调用自动冷启动。
 
+**Language, unused tabs and memory** (all four apply as soon as they are saved):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `language` | `auto` | `auto`, `en` or `zh` for the settings page, the watch panel and the texts agents read (hints of a failed call, rules, `ego_help`). With `auto` the pages follow DSH and the agent texts follow the system locale: Chinese on a Chinese system, English everywhere else |
+| `tabIdleMin` | `0` = off | Closes a tab nobody has used for this many minutes. Kept: tabs with typed text, ticked boxes or playing media, and tabs a person opened with the `+` of the panel or took over. The last tab is emptied instead of closed, because closing it would end the browser. With 0 the older rule of the runtime stays: all tabs of a conversation close together after 30 minutes without use (`EGO_LINUX_SPACE_IDLE_MIN`), whatever they hold |
+| `memoryLimitMb` | `0` = off | Memory of all processes of the agent browser together. Over the limit the tabs unused the longest close first (never one used in the last 2 minutes) until it is 10 percent below. If that is not enough, the browser is stopped once no tool has used it for 5 minutes and none of its tabs has to be kept; the next `ego_*` call starts it again, logins stay |
+| `elementTimeoutSec` | `10` | How long click, fill, read and similar tools wait for an element that is not there. With 2 or 3 an agent learns sooner that its selector is wrong |
+
+An agent that comes back to a closed tab gets `TAB_CLOSED` with the address, once, instead of acting on another tab. Neither limit applies to a browser attached through `EGO_LINUX_CDP_URL`. `ego_status` shows the limits and the last measured memory under `limits`.
+
 **禁用画面回传（`disableFrameRelay`）**：开启后插件不再回传任何画面——不启动 ego-cast worker（因此不会做 CDP/WGC 屏幕采集、不会 ffmpeg 拉流与 fMP4 封装），`/api/ego/stream`、`/api/ego/video` 及 worker 相关路由改为返回 `{"ok":false,"reason":"frame relay disabled"}`，观察窗不再建立任何拉流连接并显示禁用态提示。`ego_*` 工具本身完全不受影响（浏览器照常开，快照/点击/输入/截图照常工作）。开关是配置项，保存后立即生效：正在跑的 worker 会被停掉，重新开启后自动恢复。
 
 无需宿主侧任何配置：`resolveEgoEnv` 自动探测 root / 无显示器并兜底。观察窗 host 路由（`/api/ego/spaces` 等）仅在有 HTTP server 时注册，headless 是安全 no-op。
@@ -389,19 +400,30 @@ When the existing metadata response includes `capture`, the panel displays its b
 > **`ego_script` 的 `page` 不是 Playwright API**（#80）：可用方法为 `goto reload info url title locator getByRole getByText getByLabel getByPlaceholder getByAltText getByTitle getByTestId waitForTimeout waitForLoadState waitForSelector waitForFunction waitForURL waitForRequest waitForResponse waitForEvent evaluate screenshot snapshot snapshotRaw elementCenter drainEvents screencast keyboard mouse`；**没有** `fill / click / type / press`——交互请用 `ego_fill` / `ego_click`，或 `page.locator(...)` 配合 `ego_*`。`page.goto()` 返回的也不是 Playwright Response，需要状态码请用 `ego_wait_for_response` 或 `page.info()`。
 
 
+### Clicks that say when they do not arrive
+
+`ego_click` checks in the page that the click will reach its target. A button half under a sticky header is clicked on its free part; a loading layer gets up to 2 seconds to go away. If the target stays covered, disabled or invisible, nothing is clicked and the answer names the reason:
+
+```text
+NOT_CLICKABLE: nothing was clicked, <button#order> "Order now" is covered by <div#cookie.banner> "We use cookies Accept all"
+```
+
+`force: true` clicks anyway. A double click is two presses, as with a real mouse.
+
 ### 打开本机 DSH Web（`ego_dsh_open`）
 
 DSH 0.3 起 Web 入口需要浏览器登录（启动令牌或设备配对），桌面窗口用的是另一套内存凭据，ego 浏览器拿不到。`ego_dsh_open` 让宿主插件通过官方的 `webserver/entry-url` 事件取到同一个带 `token` 的登录入口（就是「设置 → 远程连接」里复制的那条登录链接），把它当作一次导航目标：浏览器走完 DSH 自己的 token 交换，拿到正常的登录 Cookie 后落在首页。它只对宿主公布的**回环地址**（127.0.0.1 / localhost / ::1）生效；token 不会出现在工具返回值、提示或轨迹里。普通网站仍用 `ego_navigate`。需要 DSH 0.3.0+ 的 Web/Desktop 宿主且 token 登录未被禁用。
 
 ### 设置页：分类抽屉（「设置 → Agent 浏览器」）
 
-设置页不再把 20 多个选项平铺成一列，而是 **6 个分类卡片**；点卡片从右侧滑出抽屉，只显示这一组的选项。抽屉可用 **Esc**、点遮罩或右上角 × 关闭；编辑仍写进同一份草稿，卡片上会显示「N 项未保存」，点「保存」一次提交全部改动。
+设置页不再把 20 多个选项平铺成一列，而是 **7 个分类卡片**；点卡片从右侧滑出抽屉，只显示这一组的选项。抽屉可用 **Esc**、点遮罩或右上角 × 关闭；编辑仍写进同一份草稿，卡片上会显示「N 项未保存」，点「保存」一次提交全部改动。
 
 | 分组 | 管什么 |
 |---|---|
+| **General** | `language` |
 | **浏览器** | 无头模式、浏览器路径、macOS Cookie 落盘修复、Chrome / ego-browser 附加参数 |
 | **会话与工具** | 任务空间沙盒隔离、每会话独立任务空间、工具精简模式（含 `auto`）、操作规则注入、TUI 自动打开面板 |
-| **性能与回收** | 常驻执行进程、常驻空闲停止、空闲自动回收 |
+| **性能与回收** | `tabIdleMin`、`memoryLimitMb`、常驻执行进程、常驻空闲停止、空闲自动回收 |
 | **观察窗与画质** | 禁用画面回传、捕获后端、画质档位、CDP 采集参数、FFmpeg 采集参数与安装、GitHub 镜像源 |
 | **页面视口** | 固定视口宽高、设备像素比 |
 | **登录与数据** | 登录态导入、工具调用轨迹、是否记录输入原文 |

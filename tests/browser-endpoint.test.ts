@@ -22,7 +22,7 @@ import { resolveConfig } from '../src/config.ts'
 const ID_A = '/devtools/browser/0b3c6a52-6f1e-4b8e-9d3a-2f1c9e7a5d10'
 const ID_B = '/devtools/browser/7d4e2f19-3c8a-4b61-a0f5-9e2d1c6b8a37'
 
-interface FakeDevTools { port: number; hits: number; close(): Promise<void> }
+interface FakeDevTools { port: number; hits: number; setBrowserPath(path: string): void; close(): Promise<void> }
 
 /** Answers /json/version the way Chrome does, as the browser `browserPath`. */
 async function startFakeDevTools(browserPath: string): Promise<FakeDevTools> {
@@ -38,6 +38,7 @@ async function startFakeDevTools(browserPath: string): Promise<FakeDevTools> {
   return {
     port: (server.address() as AddressInfo).port,
     get hits() { return hits },
+    setBrowserPath(path) { browserPath = path },
     close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()) }),
   }
 }
@@ -77,6 +78,8 @@ beforeEach(async () => {
   // state dir and profile, which may hold a live agent browser.
   vi.stubEnv('EGO_LINUX_STATE_DIR', stateDir)
   vi.stubEnv('EGO_LINUX_PROFILE', profileDir)
+  vi.stubEnv('EGO_CAST_CDP_URL', undefined)
+  vi.stubEnv('EGO_LINUX_CDP_URL', undefined)
   // The fallback-probe TTL cache is module-scoped; it must not outlive a test.
   resetBrowserStateFallbackCache()
 })
@@ -161,6 +164,33 @@ describe('worker discovery order', () => {
     const override = 'ws://127.0.0.1:9/devtools/browser/override'
     expect(await resolveBrowserEndpoint({ stateFile: stateFile(), profileDir, env: { EGO_LINUX_CDP_URL: override } }))
       .toEqual({ wsUrl: override, port: null, source: 'env' })
+  })
+
+  it.each(['http://127.0.0.1:', '127.0.0.1:'])('re-resolves an explicit browser at %s after its id changes', async (base) => {
+    const external = await devtools(ID_A)
+    const agent = await devtools(ID_B)
+    await writeFile(stateFile(), JSON.stringify({ port: agent.port }))
+    const options = { stateFile: stateFile(), profileDir, env: { EGO_LINUX_CDP_URL: ` ${base}${external.port}/ ` } }
+    expect(await resolveBrowserEndpoint(options)).toEqual({ wsUrl: `ws://127.0.0.1:${external.port}${ID_A}`, port: null, source: 'env' })
+    external.setBrowserPath(ID_B)
+    expect(await resolveBrowserEndpoint(options)).toEqual({ wsUrl: `ws://127.0.0.1:${external.port}${ID_B}`, port: null, source: 'env' })
+    expect(external.hits).toBe(2)
+    expect(agent.hits).toBe(0)
+  })
+
+  it('never falls back to a live agent browser when the explicit target is down', async () => {
+    const agent = await devtools(ID_A)
+    await writeFile(stateFile(), JSON.stringify({ port: agent.port }))
+    await writePortFile(profileDir, `${agent.port}\n${ID_A}`)
+    expect(await resolveBrowserEndpoint({ stateFile: stateFile(), profileDir, env: { EGO_LINUX_CDP_URL: `http://127.0.0.1:${await deadPort()}` } })).toBeNull()
+    expect(agent.hits).toBe(0)
+  })
+
+  it('treats a blank override as absent', async () => {
+    const agent = await devtools(ID_A)
+    await writeFile(stateFile(), JSON.stringify({ port: agent.port }))
+    expect(await resolveBrowserEndpoint({ stateFile: stateFile(), profileDir, env: { EGO_LINUX_CDP_URL: '  ' } }))
+      .toEqual({ wsUrl: `ws://127.0.0.1:${agent.port}${ID_A}`, port: agent.port, source: 'state-file' })
   })
 
   it('finds nothing when neither record names a live browser', async () => {
@@ -279,11 +309,11 @@ describe('host browser state with the DevToolsActivePort fallback', () => {
   })
 })
 
-describe('/api/ego/spaces with no browser.json (#123)', () => {
+describe('cast routes with no browser.json (#123)', () => {
   /** Mount the real routes; the worker spawn is a spy, so reaching it is observable. */
-  function mountSpaces() {
+  function mountRoutes(disableFrameRelay = false) {
     const routes = new Map<string, (req: unknown, res: unknown) => unknown>()
-    const spawn = vi.fn(() => { throw new Error('worker spawn is stubbed in this test') })
+    const spawn = vi.fn((_spec: { env?: NodeJS.ProcessEnv }) => { throw new Error('worker spawn is stubbed in this test') })
     const server = {
       register(route: { path: string; handler: (req: unknown, res: unknown) => unknown }) {
         routes.set(route.path, route.handler)
@@ -291,22 +321,22 @@ describe('/api/ego/spaces with no browser.json (#123)', () => {
       },
     }
     const ctx = { get: (name: string) => (name === 'webServer' ? server : undefined), subprocess: { spawn } }
-    initCastServer(ctx as never, resolveConfig({}) as never, { onChange: () => () => {} } as never, null)
-    async function spaces(): Promise<Record<string, unknown>> {
+    initCastServer(ctx as never, resolveConfig({ disableFrameRelay }) as never, { onChange: () => () => {} } as never, null)
+    async function request(path: string): Promise<Record<string, unknown>> {
       let body = ''
       const res = { writeHead: () => undefined, write: () => true, end: (chunk?: unknown) => { body += String(chunk ?? '') }, on: () => undefined, once: () => undefined }
-      const req = { method: 'GET', url: '/api/ego/spaces', headers: { cookie: 'dsh-auth-test=1' }, async *[Symbol.asyncIterator]() { /* no body */ } }
-      await routes.get('/api/ego/spaces')!(req, res)
+      const req = { method: 'GET', url: path, headers: { cookie: 'dsh-auth-test=1' }, async *[Symbol.asyncIterator]() { /* no body */ } }
+      await routes.get(path.split('?')[0]!)!(req, res)
       return JSON.parse(body) as Record<string, unknown>
     }
-    return { spawn, spaces }
+    return { spawn, request }
   }
 
   it('starts the worker when Chrome is alive but only DevToolsActivePort says so', async () => {
     const chrome = await devtools(ID_A)
     await writePortFile(profileDir, `${chrome.port}\n${ID_A}`)
-    const host = mountSpaces()
-    await host.spaces()
+    const host = mountRoutes()
+    await host.request('/api/ego/spaces')
     // Reaching ensureWorker() is the fix: the fast path used to answer
     // "no live agent browser" without ever starting the worker.
     expect(host.spawn).toHaveBeenCalledTimes(1)
@@ -314,8 +344,57 @@ describe('/api/ego/spaces with no browser.json (#123)', () => {
 
   it('still skips the worker when no browser is alive at all', async () => {
     await writePortFile(profileDir, `${await deadPort()}\n${ID_A}`)
-    const host = mountSpaces()
-    expect(await host.spaces()).toMatchObject({ ok: false, spaces: [], reason: 'no live agent browser' })
+    const host = mountRoutes()
+    expect(await host.request('/api/ego/spaces')).toMatchObject({ ok: false, spaces: [], reason: 'no live agent browser' })
+    expect(host.spawn).not.toHaveBeenCalled()
+  })
+  const paths = ['/api/ego/spaces', '/api/ego/thumb?targetId=abc123']
+  it.each(paths)('reaches the worker for %s with an explicit target and no agent browser', async (path) => {
+    const external = 'http://127.0.0.1:9223'
+    const agent = 'ws://127.0.0.1:9222/devtools/browser/agent'
+    vi.stubEnv('EGO_CAST_CDP_URL', ` ${external} `)
+    vi.stubEnv('EGO_LINUX_CDP_URL', agent)
+    vi.stubEnv('DSH_SUBPROCESS_RUNNER', 'synthetic-managed-value')
+    vi.stubEnv('EGO_TEST_API_KEY', 'synthetic-credential')
+    const host = mountRoutes()
+    await host.request(path)
+    expect(host.spawn).toHaveBeenCalledTimes(1)
+    const expected = { EGO_LINUX_CDP_URL: external, ...((process.versions as { electron?: string }).electron ? { ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE ?? '1' } : {}) }
+    expect(host.spawn.mock.calls[0]![0].env).toEqual(expected)
+    expect(process.env.EGO_LINUX_CDP_URL).toBe(agent)
+  })
+
+  it('keeps only the cast override and Electron guard in the child environment', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'electron')
+    Object.defineProperty(process.versions, 'electron', { value: 'test', configurable: true })
+    try {
+      vi.stubEnv('EGO_CAST_CDP_URL', 'http://127.0.0.1:9223')
+      vi.stubEnv('ELECTRON_RUN_AS_NODE', undefined)
+      vi.stubEnv('DSH_SUBPROCESS_RUNNER', 'synthetic-managed-value')
+      vi.stubEnv('EGO_TEST_API_KEY', 'synthetic-credential')
+      const host = mountRoutes()
+      await host.request('/api/ego/spaces')
+      expect(host.spawn).toHaveBeenCalledTimes(1)
+      expect(host.spawn.mock.calls[0]![0].env).toEqual({ EGO_LINUX_CDP_URL: 'http://127.0.0.1:9223', ELECTRON_RUN_AS_NODE: '1' })
+    } finally {
+      if (descriptor) Object.defineProperty(process.versions, 'electron', descriptor)
+      else delete (process.versions as { electron?: string }).electron
+    }
+  })
+
+  it.each(paths)('still skips %s when cast target is unset or blank', async (path) => {
+    for (const value of [undefined, '  ']) {
+      vi.stubEnv('EGO_CAST_CDP_URL', value)
+      const host = mountRoutes()
+      expect(await host.request(path)).toMatchObject({ ok: false, reason: 'no live agent browser' })
+      expect(host.spawn).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(paths)('does not spawn for %s if frame relay is disabled', async (path) => {
+    vi.stubEnv('EGO_CAST_CDP_URL', 'http://127.0.0.1:9223')
+    const host = mountRoutes(true)
+    expect(await host.request(path)).toMatchObject({ ok: false, frameRelay: false })
     expect(host.spawn).not.toHaveBeenCalled()
   })
 })

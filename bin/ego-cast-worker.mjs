@@ -16,12 +16,14 @@ var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __commonJSMin = (cb, mod) => () => (mod || (cb((mod = { exports: {} }).exports, mod, mod.exports), cb = null), mod.exports);
 var __copyProps = (to, from, except, desc) => {
-	if (from && typeof from === "object" || typeof from === "function") for (var keys = __getOwnPropNames(from), i = 0, n = keys.length, key; i < n; i++) {
-		key = keys[i];
-		if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, {
-			get: ((k) => from[k]).bind(null, key),
-			enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable
-		});
+	if (from && typeof from === "object" || typeof from === "function") {
+		for (let key of __getOwnPropNames(from)) if (!__hasOwnProp.call(to, key) && key !== except) {
+			desc = __getOwnPropDesc(from, key);
+			__defProp(to, key, {
+				get: desc && desc.get && !desc.configurable ? desc.get : () => from[key],
+				enumerable: !desc || desc.enumerable
+			});
+		}
 	}
 	return to;
 };
@@ -2598,7 +2600,7 @@ var require_websocket = /* @__PURE__ */ __commonJSMin(((exports, module) => {
 			protocolVersion: protocolVersions[1],
 			maxBufferedChunks: 262144,
 			maxFragments: 16384,
-			maxPayload: 104857600,
+			maxPayload: 0x6400000,
 			skipUTF8Validation: false,
 			perMessageDeflate: true,
 			followRedirects: false,
@@ -3276,7 +3278,7 @@ var require_websocket_server = /* @__PURE__ */ __commonJSMin(((exports, module) 
 				autoPong: true,
 				maxBufferedChunks: 262144,
 				maxFragments: 16384,
-				maxPayload: 104857600,
+				maxPayload: 0x6400000,
 				skipUTF8Validation: false,
 				perMessageDeflate: false,
 				handleProtocols: null,
@@ -5724,8 +5726,11 @@ function parseDevToolsActivePortFile(text) {
 * /json/version probe the runtime trusts (chrome.mjs probe()).
 */
 async function probeDevToolsEndpoint(port, timeoutMs = 1500) {
+	return probeDevToolsBase(`http://127.0.0.1:${port}`, timeoutMs);
+}
+async function probeDevToolsBase(base, timeoutMs = 1500) {
 	try {
-		const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
+		const response = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
 		if (!response.ok) return null;
 		const wsUrl = (await response.json())?.webSocketDebuggerUrl;
 		return typeof wsUrl === "string" && wsUrl !== "" ? wsUrl : null;
@@ -5779,11 +5784,21 @@ async function readStatePort(stateFile) {
 */
 async function resolveBrowserEndpoint(options) {
 	const env = options.env ?? process.env;
-	if (env.EGO_LINUX_CDP_URL) return {
-		wsUrl: env.EGO_LINUX_CDP_URL,
-		port: null,
-		source: "env"
-	};
+	const target = env.EGO_LINUX_CDP_URL?.trim();
+	if (target) {
+		if (/^wss?:\/\//i.test(target)) return {
+			wsUrl: target,
+			port: null,
+			source: "env"
+		};
+		const base = target.replace(/\/+$/, "");
+		const wsUrl = await probeDevToolsBase(/^https?:\/\//i.test(base) ? base : `http://${base}`, options.timeoutMs);
+		return wsUrl && /^wss?:\/\//i.test(wsUrl) ? {
+			wsUrl,
+			port: null,
+			source: "env"
+		} : null;
+	}
 	const port = await readStatePort(options.stateFile);
 	if (port !== null) {
 		const wsUrl = await probeDevToolsEndpoint(port, options.timeoutMs);
@@ -5967,6 +5982,25 @@ async function flushAuthCookies(browser, options = {}) {
 		ok: true,
 		...summary
 	};
+}
+// src/worker/worker-process-match.ts
+/**
+* Match a command line that launches the capture worker DIRECTLY:
+* `<executable> "<...>/ego-cast-worker.mjs" ...`.
+*
+* The desktop host is an Electron app, so the executable may be
+* `DeepSeek Harness.exe` (or another Electron binary) rather than
+* `node.exe`; matching on the image name misses every sibling worker.
+*
+* The DSH subprocess runner also *mentions* ego-cast-worker.mjs in its
+* command line, but its own script argument is runner.js. Requiring the script
+* as the executable's direct argument keeps that runner out of the match
+* (issues #34 defect 2 / #40; a loose substring match plus `taskkill /T` killed
+* the runner and with it the worker's own tree).
+*/
+const DIRECT_WORKER_COMMAND = String.raw`^\s*(?:"[^"]*"|[^\s"]+)\s+(?:"[^"]*ego-cast-worker\.mjs"|[^\s"]*ego-cast-worker\.mjs)(?:\s|$)`;
+function isDirectWorkerCommand(commandLine) {
+	return new RegExp(DIRECT_WORKER_COMMAND, "i").test(commandLine);
 }
 // src/worker/ego-cast-worker.ts
 const SENTINEL = "@@DSH_RESULT@@";
@@ -6372,7 +6406,6 @@ function sleep(ms) {
 }
 function stopSiblingWorkers() {
 	const self = process.pid;
-	const SCRIPT_ARG_RE = /node(?:\.exe)?"?\s+"?[^"\s]*ego-cast-worker\.mjs(?:["\s]|$)/i;
 	if (IS_WIN) {
 		const ps = [
 			`$self = ${self}`,
@@ -6380,7 +6413,7 @@ function stopSiblingWorkers() {
 			`$anc = @{}`,
 			`$cur = $procs | Where-Object { $_.ProcessId -eq $self } | Select-Object -First 1`,
 			`while ($cur) { $anc[[int]$cur.ProcessId] = $true; $cur = $procs | Where-Object { $_.ProcessId -eq $cur.ParentProcessId } | Select-Object -First 1 }`,
-			`$procs | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -match 'node(\\.exe)?"?\\s+"?[^"\\s]*ego-cast-worker\\.mjs(["\\s]|$)' -and -not $anc[[int]$_.ProcessId] } | Select-Object -ExpandProperty ProcessId`
+			`$procs | Where-Object { $_.CommandLine -match '${DIRECT_WORKER_COMMAND}' -and -not $anc[[int]$_.ProcessId] } | Select-Object -ExpandProperty ProcessId`
 		].join("; ");
 		try {
 			const output = execFileSync("powershell.exe", [
@@ -6424,7 +6457,7 @@ function stopSiblingWorkers() {
 		}
 		for (const [pid, row] of rows) {
 			if (ancestors.has(pid)) continue;
-			if (SCRIPT_ARG_RE.test(row.args)) try {
+			if (isDirectWorkerCommand(row.args)) try {
 				process.kill(pid, "SIGTERM");
 			} catch {}
 		}

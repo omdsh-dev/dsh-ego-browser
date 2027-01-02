@@ -521,7 +521,7 @@ export function initCastServer(
       const hasLiveWorker = workerState.pid !== null && isProcessAlive(workerState.pid)
       // A missing browser.json is not proof that no browser runs (#123): the
       // fallback checks DevToolsActivePort before skipping the worker.
-      if (!hasLiveWorker && !(await readBrowserStateWithFallback()).running) {
+      if (!hasLiveWorker && !process.env.EGO_CAST_CDP_URL?.trim() && !(await readBrowserStateWithFallback()).running) {
         return sendJson(res, 200, { ok: false, spaces: [], toolCallCount, reason: 'no live agent browser', frameRelay: true })
       }
       const port = await ensureWorker()
@@ -564,7 +564,7 @@ export function initCastServer(
       const hasLiveWorker = workerState.pid !== null && isProcessAlive(workerState.pid)
       // Same #123 fallback as /api/ego/spaces: browser.json absence is not
       // proof that no browser runs.
-      if (!hasLiveWorker && !(await readBrowserStateWithFallback()).running) {
+      if (!hasLiveWorker && !process.env.EGO_CAST_CDP_URL?.trim() && !(await readBrowserStateWithFallback()).running) {
         return sendJson(res, 200, { ok: false, reason: 'no live agent browser', frameRelay: true })
       }
       const port = await ensureWorker()
